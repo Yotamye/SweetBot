@@ -18,6 +18,7 @@ const icons = {
   meal: '<path d="M4 3v5a3 3 0 0 0 6 0V3m-3 0v18m10 0V3c-2 1-4 4-4 8h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   scan: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M7 12h10"/>',
+  chat: '<path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.7-3.1A7.5 7.5 0 1 1 20 11.5Z"/><path d="M9 11.5h7"/>',
   person: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/>',
 };
 
@@ -134,6 +135,16 @@ async function library(operation, value, store = "reports") {
   }
 }
 
+async function storedAttachment(blob, type = blob.type) {
+  return { bytes: await blob.arrayBuffer(), type };
+}
+
+function attachmentBlob(attachment) {
+  // Keep reading files saved by earlier versions. Use bytes for new records to avoid WebKit file-backed storage failures.
+  if (!attachment || attachment instanceof Blob) return attachment;
+  return new Blob([attachment.bytes], { type: attachment.type });
+}
+
 function notice(message, error = false, values) {
   setLocalized($("notice"), message, values);
   $("notice").hidden = !message;
@@ -156,9 +167,9 @@ async function importPdf(file) {
       return;
     }
     report.name = file.name;
-    report.original = file;
     report.importedAt = Date.now();
     try {
+      report.original = await storedAttachment(file, "application/pdf");
       await library("put", report);
     } catch {
       throw new Error("Browser storage is unavailable. SweetBot couldn’t save the report.");
@@ -183,6 +194,7 @@ function showView() {
     meals: ["Meal history", "See what you ate and explore the glucose readings around each meal."],
     reports: ["CareLink reports", "Review and manage your imported PDFs."],
     agent: ["Meal agent", "Identify foods and review an estimated carb count."],
+    chat: ["Chat", "Talk with SweetBot about food and nutrition."],
     profile: ["My profile", "Keep your personal details and device settings in one place."],
   };
   const requested = location.hash.slice(1);
@@ -337,7 +349,7 @@ function renderOverview() {
 }
 
 function openOriginal(report) {
-  const url = URL.createObjectURL(report.original);
+  const url = URL.createObjectURL(attachmentBlob(report.original));
   window.open(url, "_blank", "noopener");
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
@@ -674,7 +686,7 @@ function showMarkerPhoto(button, meal) {
   const preview = $("marker-preview");
   const photo = $("marker-photo");
   previewedMarker = button;
-  markerPhotoUrl = URL.createObjectURL(meal.photo);
+  markerPhotoUrl = URL.createObjectURL(attachmentBlob(meal.photo));
   photo.src = markerPhotoUrl;
   $("marker-name").textContent = meal.name;
   preview.hidden = false;
@@ -709,7 +721,7 @@ function renderMeals() {
     card.tabIndex = -1;
     if (meal.photo) {
       const photo = make("img", "meal-thumb");
-      photo.src = URL.createObjectURL(meal.photo);
+      photo.src = URL.createObjectURL(attachmentBlob(meal.photo));
       photo.alt = meal.name;
       photo.loading = "lazy";
       photoUrls.push(photo.src);
@@ -789,7 +801,7 @@ function openMealEditor(meal, suggested) {
   form.reset();
   const entry = meal ?? suggested;
   const at = entry?.at ?? localMinute();
-  mealDraft = { id: meal?.id, photo: entry?.photo ?? null, capturedAt: entry?.capturedAt ?? null, initialAt: at, atEdited: false };
+  mealDraft = { id: meal?.id, photo: attachmentBlob(entry?.photo) ?? null, capturedAt: entry?.capturedAt ?? null, initialAt: at, atEdited: false };
   for (const key of ["name", "at", "ingredients", ...nutritionKeys]) form.elements[key].value = key === "at" ? at : entry?.[key] ?? "";
   setLocalized($("meal-editor-title"), meal ? "Edit meal" : "Add meal");
   $("meal-form-error").hidden = true;
@@ -903,12 +915,13 @@ async function saveMeal(event) {
   }
   const meal = {
     id: draft.id || crypto.randomUUID(), name, at, ingredients: form.elements.ingredients.value.trim(),
-    photo: draft.photo, capturedAt: draft.capturedAt, updatedAt: Date.now(),
+    photo: null, capturedAt: draft.capturedAt, updatedAt: Date.now(),
   };
   for (const key of nutritionKeys) meal[key] = form.elements[key].value === "" ? null : Number(form.elements[key].value);
   draft.saving = true;
   $("save-meal").disabled = $("close-meal").disabled = true;
   try {
+    if (draft.photo) meal.photo = await storedAttachment(draft.photo);
     await library("put", meal, "meals");
     state.meals = state.meals.filter(({ id }) => id !== meal.id).concat(meal);
     state.end = Math.min(latestEnd(), Math.max(earliestStart(), state.end));

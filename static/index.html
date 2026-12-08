@@ -10,6 +10,7 @@
   <script src="/i18n.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/agent.js" defer></script>
+  <script src="/chat.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -18,6 +19,7 @@
       <button type="button" class="nav-button" data-view="overview" aria-current="page"><span data-icon="grid"></span>Overview</button>
       <button type="button" class="nav-button" data-view="meals"><span data-icon="meal"></span>Meals</button>
       <button type="button" class="nav-button" data-view="agent"><span data-icon="scan"></span>Meal agent</button>
+      <button type="button" class="nav-button" data-view="chat"><span data-icon="chat"></span>Chat</button>
       <button type="button" class="nav-button" data-view="reports"><span data-icon="file"></span>Reports</button>
       <button type="button" class="nav-button" data-view="profile"><span data-icon="person"></span>Profile</button>
     </nav>
@@ -139,6 +141,31 @@
             </details>
           </aside>
         </div>
+      </section>
+      <section id="chat" class="panel chat-panel" aria-label="Chat" hidden>
+        <header class="chat-header"><h2>Conversation</h2><button id="new-chat" class="text-button" type="button" disabled>New chat</button></header>
+        <div id="chat-messages" class="chat-messages" role="log" aria-label="Chat messages">
+          <p id="chat-empty">Ask about a meal or attach a food photo to get started.</p>
+        </div>
+        <form id="chat-form" class="meal-fields chat-form" method="dialog">
+          <div id="chat-attachment" class="chat-attachment" hidden>
+            <img id="chat-preview" alt="Selected meal photo">
+            <div class="chat-photo-actions">
+              <button id="chat-save-draft" type="button" class="text-button">Save photo to Meals</button>
+              <button id="chat-remove-photo" type="button" class="text-button">Remove photo</button>
+            </div>
+          </div>
+          <label>Message<textarea id="chat-message" rows="2" maxlength="2000" dir="auto" placeholder="Ask about your meal…"></textarea></label>
+          <div class="chat-controls">
+            <div class="photo-actions">
+              <label class="photo-control">Attach photo<input id="chat-photo" type="file" accept="image/*"></label>
+              <label class="photo-control camera">Take photo<input id="chat-camera" type="file" accept="image/*" capture="environment"></label>
+            </div>
+            <button id="chat-send" class="primary-button" type="submit" disabled>Send</button>
+          </div>
+          <p id="chat-status" class="field-hint" role="status"></p>
+          <p class="field-hint">Sending shares your message, recent chat text, and a resized copy of the attached photo with OpenAI. Your saved meals, profile, and glucose history stay in SweetBot.</p>
+        </form>
       </section>
       <section id="profile" aria-label="My profile" hidden>
         <form id="profile-form" class="profile-layout" method="dialog">

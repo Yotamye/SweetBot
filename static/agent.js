@@ -24,6 +24,50 @@ function renderAgentLog() {
   }));
 }
 
+async function stripJpegMetadata(jpeg) {
+  // WebKit can add EXIF during canvas export. Remove auxiliary headers before uploading.
+  const bytes = new Uint8Array(await jpeg.arrayBuffer());
+  const invalidPhoto = "SweetBot couldn’t prepare this photo.";
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error(invalidPhoto);
+  const parts = [bytes.subarray(0, 2)];
+  for (let start = 2; start + 1 < bytes.length;) {
+    if (bytes[start] !== 0xff) throw new Error(invalidPhoto);
+    let markerIndex = start + 1;
+    while (bytes[markerIndex] === 0xff) markerIndex++;
+    const marker = bytes[markerIndex];
+    if (marker === 0xda) {
+      parts.push(bytes.subarray(start));
+      return new Blob(parts, { type: "image/jpeg" });
+    }
+    const size = (bytes[markerIndex + 1] << 8) | bytes[markerIndex + 2];
+    const end = markerIndex + 1 + size;
+    if (size < 2 || end > bytes.length) throw new Error(invalidPhoto);
+    if (!(marker >= 0xe0 && marker <= 0xef) && marker !== 0xfe) parts.push(bytes.subarray(start, end));
+    start = end;
+  }
+  throw new Error(invalidPhoto);
+}
+
+async function prepareAgentPhoto(file, url) {
+  if (!file.type.startsWith("image/") || file.type === "image/svg+xml" || file.size > 20 * 1024 * 1024) {
+    throw new Error("Choose a meal photo under 20 MB.");
+  }
+  const image = new Image();
+  image.src = url;
+  await image.decode().catch(() => { throw new Error("This browser couldn’t open the photo. Try a JPEG or PNG."); });
+  const scale = Math.min(1, 1200 / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const jpeg = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", .88));
+  if (!jpeg) throw new Error("SweetBot couldn’t prepare this photo.");
+  return { upload: await stripJpegMetadata(jpeg), capturedAt: await photoCaptureTime(file) };
+}
+
 async function selectAgentPhoto(input) {
   const file = input.files[0];
   input.value = "";
@@ -46,26 +90,10 @@ async function selectAgentPhoto(input) {
   setAgentStatus("Opening photo…");
   agentLog("Preparing photo in the browser.");
   try {
-    if (!file.type.startsWith("image/") || file.type === "image/svg+xml" || file.size > 20 * 1024 * 1024) {
-      throw new Error("Choose a meal photo under 20 MB.");
-    }
-    const image = new Image();
-    image.src = url;
-    await image.decode().catch(() => { throw new Error("This browser couldn’t open the photo. Try a JPEG or PNG."); });
-    const scale = Math.min(1, 1200 / Math.max(image.naturalWidth, image.naturalHeight));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-    const context = canvas.getContext("2d");
-    context.fillStyle = "#fff";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const jpeg = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", .88));
-    const capture = await photoCaptureTime(file);
+    const { upload, capturedAt } = await prepareAgentPhoto(file, url);
     if (agent.photoUrl !== url) return;
-    if (!jpeg) throw new Error("SweetBot couldn’t prepare this photo.");
-    agent.jpeg = jpeg;
-    agent.capture = capture;
+    agent.jpeg = upload;
+    agent.capture = capturedAt;
     preview.src = url;
     preview.hidden = false;
     agentLog("Photo ready. Image metadata removed from the upload copy.");
@@ -150,15 +178,18 @@ function readEstimate() {
     }
     items.push(item);
   }
-  const totals = Object.fromEntries(nutritionKeys.map((key) => {
-    if (items.some((item) => item[key] === null || !Number.isFinite(item[key]))) return [key, null];
+  return items;
+}
+
+function nutritionTotals(items) {
+  return Object.fromEntries(nutritionKeys.map((key) => {
+    if (!items.length || items.some((item) => !Number.isFinite(item[key]))) return [key, null];
     return [key, Math.round(items.reduce((sum, item) => sum + item[key], 0) * 10) / 10];
   }));
-  return { items, totals };
 }
 
 function renderEstimateTotals() {
-  const { totals } = readEstimate();
+  const totals = nutritionTotals(readEstimate());
   $("estimate-totals").replaceChildren(...nutritionKeys.map((key) =>
     make("span", "", totals[key] === null ? t("{nutrient}: incomplete", { nutrient: t(key) }) : macroText(totals[key], key))));
 }
@@ -238,15 +269,19 @@ $("estimate-form").oninput = renderEstimateTotals;
 $("estimate-form").onsubmit = (event) => {
   event.preventDefault();
   if ($("agent-results").hidden || !agent.photo) return;
-  const { items, totals } = readEstimate();
+  const items = readEstimate();
   if (items.some((item) => !item.name)) return;
+  openSuggestedMeal(agent.photo, agent.capture, items);
+};
+
+function openSuggestedMeal(photo, capturedAt, items = []) {
   const ingredients = items.map((item) => [item.name, item.portion].filter(Boolean).join(" · ")).join("\n");
   navigateTo("meals");
   openMealEditor(null, {
     name: items.map((item) => item.name).join(", ").slice(0, 100),
-    ingredients, photo: agent.photo, at: agent.capture, capturedAt: agent.capture, ...totals,
+    ingredients, photo, at: capturedAt, capturedAt, ...nutritionTotals(items),
   });
-};
+}
 
 for (const id of ["agent-photo", "agent-camera"]) $(id).onchange = () => selectAgentPhoto($(id));
 document.addEventListener("sweetbot-language-change", () => {
