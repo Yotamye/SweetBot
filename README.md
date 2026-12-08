@@ -16,6 +16,8 @@ python3 -m venv .venv
 
 Open [SweetBot](http://127.0.0.1:8765) and choose **Import PDF**. The app starts with illustrative data. The server listens only on your computer and processes PDF uploads in memory.
 
+Use **Language** in the sidebar to switch between English and Hebrew. SweetBot remembers the choice in this browser and uses it for new meal photo estimates. Your saved entries and original PDFs keep their original text.
+
 ## Meal history
 
 Open **Meals** and select **Add meal**. Enter a meal name and when you ate, then optionally attach a photo, add ingredients and portions, or enter nutrition totals. When a JPEG has an embedded capture time, SweetBot uses it to fill the time on a new meal unless you already edited that field.

@@ -3,16 +3,25 @@
 const agent = { photo: null, photoUrl: null, jpeg: null, capture: null, configured: false, request: null };
 
 function setAgentStatus(message, error = false) {
-  $("agent-status").textContent = message;
+  setLocalized($("agent-status"), message);
   $("agent-status").classList.toggle("form-error", error);
 }
 
-const diagnosticClock = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
+const diagnosticClocks = Object.fromEntries(["en-GB", "he-IL"].map(locale => [locale, new Intl.DateTimeFormat(locale, { timeStyle: "medium" })]));
+const estimateEvents = [];
 
 function agentLog(message) {
+  estimateEvents.push({ time: Date.now(), message });
+  if (estimateEvents.length > 20) estimateEvents.shift();
+  renderAgentLog();
+}
+
+function renderAgentLog() {
   const list = $("agent-log");
-  list.append(make("li", "", `${diagnosticClock.format(new Date())} · ${message}`));
-  if (list.childElementCount > 20) list.firstElementChild.remove();
+  list.replaceChildren(...estimateEvents.map(({ time, message }) => {
+    const text = typeof message === "function" ? message() : t(message);
+    return make("li", "", `${diagnosticClocks[activeLocale()].format(time)} · ${text}`);
+  }));
 }
 
 async function selectAgentPhoto(input) {
@@ -92,7 +101,9 @@ async function checkAgentStatus() {
 }
 
 function foodField(label, key, value, numeric = false) {
-  const wrap = make("label", "", label);
+  const wrap = make("label");
+  const caption = make("span", "", t(label));
+  caption.dataset.foodLabel = label;
   const input = make("input");
   input.name = key;
   input.value = value ?? "";
@@ -103,10 +114,11 @@ function foodField(label, key, value, numeric = false) {
     input.step = "any";
     input.inputMode = "decimal";
   } else {
+    input.dir = "auto";
     input.maxLength = 100;
     input.required = key === "name";
   }
-  wrap.append(input);
+  wrap.append(caption, input);
   return wrap;
 }
 
@@ -115,7 +127,9 @@ function displayEstimate(items) {
   list.replaceChildren();
   for (const item of items) {
     const row = make("fieldset", "food-row");
-    row.append(make("legend", "", item.name));
+    const name = make("legend", "", item.name);
+    name.dir = "auto";
+    row.append(name);
     row.append(foodField("Food", "name", item.name), foodField("Portion", "portion", item.portion));
     const nutrition = make("div", "nutrition-fields");
     const labels = ["Carbs (g)", "Protein (g)", "Fat (g)"];
@@ -146,7 +160,7 @@ function readEstimate() {
 function renderEstimateTotals() {
   const { totals } = readEstimate();
   $("estimate-totals").replaceChildren(...nutritionKeys.map((key) =>
-    make("span", "", totals[key] === null ? `${key}: incomplete` : `${totals[key]} g ${key}`)));
+    make("span", "", totals[key] === null ? t("{nutrient}: incomplete", { nutrient: t(key) }) : macroText(totals[key], key))));
 }
 
 $("agent-upload").onsubmit = async (event) => {
@@ -156,7 +170,7 @@ $("agent-upload").onsubmit = async (event) => {
   agent.request = request;
   const button = $("estimate-meal");
   button.disabled = true;
-  button.textContent = "Estimating…";
+  setLocalized(button, "Estimating…");
   $("agent-results").hidden = true;
   $("agent-diagnostics").open = true;
   setAgentStatus("Sending photo to the local SweetBot server…");
@@ -170,7 +184,8 @@ $("agent-upload").onsubmit = async (event) => {
   const timeout = setTimeout(() => request.abort(), 55000);
   try {
     const response = await fetch("/api/agent/estimate", {
-      method: "POST", headers: { "Content-Type": "image/jpeg" }, body: agent.jpeg, signal: request.signal,
+      method: "POST", headers: { "Content-Type": "image/jpeg", "X-SweetBot-Language": activeLanguage() },
+      body: agent.jpeg, signal: request.signal,
     });
     const result = await response.json().catch(() => null);
     if (agent.request !== request) return;
@@ -178,9 +193,12 @@ $("agent-upload").onsubmit = async (event) => {
       `HTTP ${response.status}`,
       Number.isInteger(result?.providerStatus) && `OpenAI HTTP ${result.providerStatus}`,
       /^[a-z_]{1,40}$/.test(result?.reason ?? "") && result.reason,
-      /^[0-9a-f]{12}$/.test(result?.requestId ?? "") && `request ${result.requestId}`,
     ].filter(Boolean);
-    agentLog(`Server responded in ${((performance.now() - started) / 1000).toFixed(1)}s · ${details.join(" · ")}.`);
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
+    const requestId = /^[0-9a-f]{12}$/.test(result?.requestId ?? "") ? result.requestId : "";
+    agentLog(() => t("Server responded in {seconds}s · {details}.", {
+      seconds, details: [...details, requestId && t("request {id}", { id: requestId })].filter(Boolean).join(" · "),
+    }));
     if (!response.ok) {
       setAgentStatus(result?.error || "The local server couldn’t complete the estimate. Check the server terminal.", true);
       return;
@@ -203,7 +221,7 @@ $("agent-upload").onsubmit = async (event) => {
       const message = request.signal.aborted ? "The browser stopped waiting for the estimate."
         : "SweetBot couldn’t complete the request. Check the local server terminal.";
       setAgentStatus(message, true);
-      agentLog(`${error.name === "AbortError" ? "Estimate timed out" : "Estimate failed"} in the browser.`);
+      agentLog(error.name === "AbortError" ? "Estimate timed out in the browser." : "Estimate failed in the browser.");
     }
   } finally {
     clearTimeout(slow);
@@ -212,7 +230,7 @@ $("agent-upload").onsubmit = async (event) => {
       agent.request = null;
       button.disabled = !agent.configured || !agent.jpeg;
     }
-    if (!agent.request) button.textContent = "Estimate nutrition";
+    if (!agent.request) setLocalized(button, "Estimate nutrition");
   }
 };
 
@@ -231,4 +249,9 @@ $("estimate-form").onsubmit = (event) => {
 };
 
 for (const id of ["agent-photo", "agent-camera"]) $(id).onchange = () => selectAgentPhoto($(id));
+document.addEventListener("sweetbot-language-change", () => {
+  renderAgentLog();
+  for (const caption of document.querySelectorAll("[data-food-label]")) caption.textContent = t(caption.dataset.foodLabel);
+  if (!$("agent-results").hidden) renderEstimateTotals();
+});
 checkAgentStatus();

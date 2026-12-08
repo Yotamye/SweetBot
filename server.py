@@ -18,6 +18,7 @@ STATIC = Path(__file__).with_name("static")
 FILES = {
     "/": ("index.html", "text/html"),
     "/styles.css": ("styles.css", "text/css"),
+    "/i18n.js": ("i18n.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
     "/agent.js": ("agent.js", "text/javascript"),
 }
@@ -124,7 +125,8 @@ class SweetBotHandler(BaseHTTPRequestHandler):
             try:
                 photo = self.rfile.read(size)
                 LOGGER.info("[%s] Photo received. Starting provider request.", request_id)
-                result = estimate_photo(photo)
+                language = "he" if self.headers.get("X-SweetBot-Language") == "he" else "en"
+                result = estimate_photo(photo, language=language)
             finally:
                 PHOTO_SLOT.release()
         except AgentError as error:

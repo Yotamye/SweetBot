@@ -35,14 +35,17 @@ function make(tag, className, value) {
   return node;
 }
 
-const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-const fullDateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const clockFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+const dateFormats = Object.fromEntries(["en-GB", "he-IL"].map((locale) => [locale, {
+  day: new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }),
+  full: new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }),
+  clock: new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: "UTC" }),
+}]));
+const dateFormat = (kind, value) => dateFormats[activeLocale()][kind].format(value);
 const dayKey = (time) => new Date(time).toISOString().slice(0, 10);
 const stamp = (value) => Date.parse(value);
 const reportStamp = (value) => stamp(value + "Z");
-const period = (start, end) => start === end ? fullDateFormat.format(stamp(start)) : `${dateFormat.format(stamp(start))} – ${fullDateFormat.format(stamp(end))}`;
-const pointTime = (time) => `${dateFormat.format(time)}, ${clockFormat.format(time)}`;
+const period = (start, end) => start === end ? dateFormat("full", stamp(start)) : `${dateFormat("day", stamp(start))} – ${dateFormat("full", stamp(end))}`;
+const pointTime = (time) => `${dateFormat("day", time)}, ${dateFormat("clock", time)}`;
 
 function makeDemo() {
   const start = stamp("2026-10-02");
@@ -131,8 +134,8 @@ async function library(operation, value, store = "reports") {
   }
 }
 
-function notice(message, error = false) {
-  $("notice").textContent = message;
+function notice(message, error = false, values) {
+  setLocalized($("notice"), message, values);
   $("notice").hidden = !message;
   $("notice").classList.toggle("error", error);
 }
@@ -141,7 +144,7 @@ async function importPdf(file) {
   if (!file) return;
   const button = $("import-button");
   button.disabled = true;
-  notice(`Reading ${file.name}…`);
+  notice("Reading {file}…", false, { file: file.name });
   try {
     const response = await fetch("/api/import", {
       method: "POST", headers: { "Content-Type": "application/pdf" }, body: file,
@@ -165,7 +168,7 @@ async function importPdf(file) {
     state.end = stamp(report.end);
     location.hash = "#overview";
     render();
-    notice([`Imported ${report.pages} pages.`, ...report.warnings].join(" "));
+    notice(() => [t("Imported {count} pages.", { count: report.pages }), ...report.warnings.map((warning) => t(warning))].join(" "));
   } catch (error) {
     notice(error.message, true);
   } finally {
@@ -189,9 +192,9 @@ function showView() {
   $("import-button").hidden = state.view !== "overview" && state.view !== "reports";
   $("add-meal").hidden = state.view !== "meals";
   const [title, subtitle] = views[state.view];
-  $("page-title").textContent = title;
-  $("page-subtitle").textContent = subtitle;
-  document.title = `SweetBot · ${title}`;
+  $("page-title").textContent = t(title);
+  $("page-subtitle").textContent = t(subtitle);
+  document.title = `SweetBot · ${t(title)}`;
   for (const button of document.querySelectorAll("[data-view]")) {
     if (button.dataset.view === state.view) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -211,10 +214,10 @@ function createMetrics(report, summary) {
     const heading = make("div", "metric-label");
     const mark = make("span", "metric-icon");
     mark.dataset.icon = icon;
-    heading.append(mark, document.createTextNode(label));
+    heading.append(mark, document.createTextNode(t(label)));
     const display = make("div", "metric-value", summary?.[key] == null ? "—" : summary[key]);
-    if (summary?.[key] != null) display.append(make("small", "", unit));
-    card.append(heading, display, make("div", "metric-meta", meta));
+    if (summary?.[key] != null) display.append(make("small", "", t(unit)));
+    card.append(heading, display, make("div", "metric-meta", t(meta)));
     return card;
   }));
   setIcons($("metrics"));
@@ -254,13 +257,21 @@ function graphData(reports, start, end) {
   return { start, end, segments, events, points };
 }
 
+function eventNutrition(event) {
+  return event.kind === "carb" ? macroText(event.amount, "carbs") : t("{amount} U bolus", { amount: event.amount });
+}
+
+function pdfPage(page) {
+  return t("PDF p. {page}", { page });
+}
+
 function createEvent(event) {
   const row = make("div", "event-row");
   const time = make("span", "", pointTime(event.time));
-  const text = event.kind === "carb" ? `${event.amount} g carbs` : `${event.amount} U bolus`;
+  const text = eventNutrition(event);
   const tag = make("strong", "event-tag");
   tag.append(make("i", `event-swatch ${event.kind}`), document.createTextNode(text));
-  const detail = [event.count > 1 && `${event.count} grouped entries`, event.page && `PDF p. ${event.page}`].filter(Boolean).join(" · ");
+  const detail = [event.count > 1 && t("{count} grouped entries", { count: event.count }), event.page && pdfPage(event.page)].filter(Boolean).join(" · ");
   row.append(time, tag, make("span", "", detail));
   return row;
 }
@@ -279,15 +290,17 @@ function renderOverview() {
   $("meal-focus").replaceChildren();
   if (meal) {
     const summary = make("div");
-    summary.append(make("h3", "", meal.name), make("p", "", `${pointTime(mealTime)} · 30 min before to 2 hr after`));
-    const back = make("button", "text-button", "Back to overview");
+    const name = make("h3", "", meal.name);
+    name.dir = "auto";
+    summary.append(name, make("p", "", `${pointTime(mealTime)} · ${t("30 min before to 2 hr after")}`));
+    const back = make("button", "text-button", t("Back to overview"));
     back.onclick = () => { state.focusMealId = null; renderOverview(); };
     $("meal-focus").append(summary, back);
   }
   $("metrics").hidden = Boolean(meal);
   $("report-period").parentElement.parentElement.hidden = Boolean(meal);
-  $("context-badge").replaceChildren(make("i"), document.createTextNode(isDemo ? "Demo data" : "Imported PDF"));
-  $("report-period").textContent = summary ? `Report summary · ${period(summary.start, summary.end)}` : "No printed summary in this report";
+  $("context-badge").replaceChildren(make("i"), document.createTextNode(t(isDemo ? "Demo data" : "Imported PDF")));
+  $("report-period").textContent = summary ? t("Report summary · {period}", { period: period(summary.start, summary.end) }) : t("No printed summary in this report");
   createMetrics(report, summary);
 
   for (const button of document.querySelectorAll("[data-range]")) {
@@ -298,9 +311,9 @@ function renderOverview() {
   $("previous").disabled = windowStart <= earliestStart();
   $("next").disabled = state.end >= latestEnd();
   $("chart-dates").textContent = meal ? `${pointTime(windowStart)} – ${pointTime(windowEnd)}` : period(dayKey(windowStart), dayKey(state.end));
-  $("timeline-source").textContent = meal && !state.reports.length ? "Import a CareLink PDF covering this meal to view your glucose."
-    : isDemo ? "Illustrative sensor glucose in mg/dL" : "Sensor glucose estimated from PDF charts · mg/dL";
-  $("event-description").textContent = isDemo ? "Illustrative carb and bolus entries." : "Pump-entered carbs and boluses. Times are estimated from chart positions.";
+  $("timeline-source").textContent = t(meal && !state.reports.length ? "Import a CareLink PDF covering this meal to view your glucose."
+    : isDemo ? "Illustrative sensor glucose in mg/dL" : "Sensor glucose estimated from PDF charts · mg/dL");
+  $("event-description").textContent = t(isDemo ? "Illustrative carb and bolus entries." : "Pump-entered carbs and boluses. Times are estimated from chart positions.");
   state.graph = graphData(graphReports, windowStart, windowEnd);
   state.graph.meals = isDemo && !meal ? [] : state.meals.filter((entry) => {
     const time = reportStamp(entry.at);
@@ -309,13 +322,13 @@ function renderOverview() {
   $("meal-legend").hidden = !state.graph.meals.length;
   $("timeline-meals").hidden = !state.graph.meals.length;
   $("timeline-meals").replaceChildren(...state.graph.meals.map((entry) => mealLink(entry, false)));
-  $("latest-point").textContent = state.graph.points.length ? `Latest in view · ${pointTime(state.graph.points.at(-1).time)}` : "";
+  $("latest-point").textContent = state.graph.points.length ? t("Latest in view · {time}", { time: pointTime(state.graph.points.at(-1).time) }) : "";
   $("chart-empty").hidden = state.graph.points.length > 0;
   $("event-list").replaceChildren(...state.graph.events.slice(-8).reverse().map(createEvent));
-  if (!state.graph.events.length) $("event-list").append(make("p", "activity-empty", "No plotted pump events in this window."));
+  if (!state.graph.events.length) $("event-list").append(make("p", "activity-empty", t("No plotted pump events in this window.")));
   if (state.graph.events.length > 8) {
     const details = make("details", "more-events");
-    details.append(make("summary", "", `Show ${state.graph.events.length - 8} earlier events`));
+    details.append(make("summary", "", t("Show {count} earlier events", { count: state.graph.events.length - 8 })));
     details.append(...state.graph.events.slice(0, -8).reverse().map(createEvent));
     $("event-list").append(details);
   }
@@ -333,21 +346,23 @@ function renderReports() {
   const cards = [...state.reports].sort(reportOrder).map((report) => {
     const card = make("article", "panel report-card");
     const header = make("div", "report-head");
-    header.append(make("h2", "", report.name), make("span", "badge", `${report.pages} pages`));
-    const generated = report.generated ? ` · Generated ${pointTime(reportStamp(report.generated))}` : "";
+    const name = make("h2", "", report.name);
+    name.dir = "auto";
+    header.append(name, make("span", "badge", t("{count} pages", { count: report.pages })));
+    const generated = report.generated ? " · " + t("Generated {time}", { time: pointTime(reportStamp(report.generated)) }) : "";
     const available = Object.entries(report.days).filter(([, day]) => day.segments.length).sort();
     const last = available.at(-1);
     card.append(header, make("p", "", `${period(report.start, report.end)}${generated}`));
     if (last) {
       const latest = stamp(last[0]) + last[1].segments.at(-1).at(-1)[0] * MINUTE;
-      card.append(make("p", "", `Latest plotted glucose · ${pointTime(latest)} · PDF p. ${last[1].page}`));
+      card.append(make("p", "", `${t("Latest plotted glucose")} · ${pointTime(latest)} · ${pdfPage(last[1].page)}`));
     }
-    for (const warning of report.warnings) card.append(make("p", "report-warning", warning));
+    for (const warning of report.warnings) card.append(make("p", "report-warning", t(warning)));
     const detail = make("details");
-    detail.append(make("summary", "", "Report sections and statistics"));
+    detail.append(make("summary", "", t("Report sections and statistics")));
     const list = make("ul", "sections");
     for (const [section, pages] of Object.entries(report.sections)) {
-      list.append(make("li", "", `${section} · PDF p. ${pages.join(", ")}`));
+      list.append(make("li", "", `${t(section)} · ${pdfPage(pages.join(", "))}`));
     }
     detail.append(list);
     for (const summary of report.summaries) {
@@ -357,18 +372,18 @@ function renderReports() {
         ["carbs", " g", "average daily carbs"], ["meterAverage", report.unit, "average meter glucose"],
         ["gmi", "%", "GMI"], ["variation", "%", "glucose variation"],
       ].filter(([key]) => summary[key] != null)
-        .map(([key, unit, label]) => `${summary[key]}${unit.startsWith("mg") || unit.startsWith("mmol") ? " " : ""}${unit} ${label}`);
+        .map(([key, unit, label]) => `${summary[key]}${unit === "%" ? "" : " "}${t(unit.trim())} ${t(label)}`);
       detail.append(make("p", "summary-detail", `${period(summary.start, summary.end)} · ${metrics.join(" · ")}`));
     }
     card.append(detail);
     const actions = make("div", "report-actions");
-    const view = make("button", "text-button", "View dates");
+    const view = make("button", "text-button", t("View dates"));
     view.onclick = () => { state.focusMealId = null; state.end = stamp(report.end); navigateTo("overview"); };
-    const original = make("button", "text-button", "Open original PDF");
+    const original = make("button", "text-button", t("Open original PDF"));
     original.onclick = () => openOriginal(report);
-    const remove = make("button", "text-button remove", "Remove");
+    const remove = make("button", "text-button remove", t("Remove"));
     remove.onclick = async () => {
-      if (!window.confirm("Remove this PDF and its imported data from SweetBot?")) return;
+      if (!window.confirm(t("Remove this PDF and its imported data from SweetBot?"))) return;
       try {
         await library("delete", report.id);
         state.reports = state.reports.filter((item) => item.id !== report.id);
@@ -385,7 +400,7 @@ function renderReports() {
   });
   if (!cards.length) {
     const empty = make("article", "panel report-card");
-    empty.append(make("h2", "", "No reports imported"), make("p", "", "Choose a CareLink PDF to start your own glucose history."));
+    empty.append(make("h2", "", t("No reports imported")), make("p", "", t("Choose a CareLink PDF to start your own glucose history.")));
     cards.push(empty);
   }
   $("reports-list").replaceChildren(...cards);
@@ -450,7 +465,7 @@ function paintChart() {
     ctx.lineTo(position, bottom + 20);
     ctx.stroke();
     ctx.fillStyle = "#52675d";
-    ctx.fillText(hours <= 24 ? clockFormat.format(time) : dateFormat.format(time), position, height - 10);
+    ctx.fillText(dateFormat(hours <= 24 ? "clock" : "day", time), position, height - 10);
   }
 
   ctx.save();
@@ -518,9 +533,9 @@ function showPoint(index) {
   const tooltip = $("chart-tooltip");
   const nearby = graph.events.filter((event) => Math.abs(event.time - point.time) <= 5 * MINUTE).slice(0, 4);
   tooltip.textContent = [
-    `${pointTime(point.time)} · ${point.page ? "≈" : ""}${point.value} mg/dL`,
-    ...nearby.map((event) => event.kind === "carb" ? `${event.amount} g carbs` : `${event.amount} U bolus`),
-    point.page && `PDF p. ${point.page}`,
+    `${pointTime(point.time)} · ${point.page ? "≈" : ""}${point.value} ${t("mg/dL")}`,
+    ...nearby.map(eventNutrition),
+    point.page && pdfPage(point.page),
   ].filter(Boolean).join("\n");
   tooltip.hidden = false;
   tooltip.style.left = `${Math.max(2, Math.min(state.chartWidth - tooltip.offsetWidth - 4, x(point.time) + 10))}px`;
@@ -596,7 +611,7 @@ Promise.all([library("getAll"), library("getAll", undefined, "meals")]).then(([r
   state.meals = meals;
   state.end = latestEnd();
   render();
-}).catch((error) => notice(error.message || "The local library could not be opened.", true));
+}).catch((error) => notice(error.message === STORAGE_BLOCKED ? STORAGE_BLOCKED : "The local library could not be opened.", true));
 
 function localMinute() {
   const now = new Date();
@@ -605,6 +620,7 @@ function localMinute() {
 
 function mealLink(meal, marker) {
   const button = make("button", marker ? "meal-marker" : "meal-chip", marker ? "" : meal.name);
+  if (!marker) button.dir = "auto";
   const description = `${meal.name} · ${pointTime(reportStamp(meal.at))}`;
   button.type = "button";
   if (!marker || !meal.photo) button.title = description;
@@ -685,7 +701,7 @@ function renderMeals() {
   for (const meal of ordered) {
     const date = meal.at.slice(0, 10);
     if (currentDate !== date) {
-      $("meals-list").append(make("h2", "meal-date", fullDateFormat.format(stamp(date))));
+      $("meals-list").append(make("h2", "meal-date", dateFormat("full", stamp(date))));
       currentDate = date;
     }
     const card = make("article", "panel meal-card");
@@ -701,21 +717,26 @@ function renderMeals() {
     }
     const content = make("div", "meal-content");
     const title = make("h3", "", meal.name);
-    const metadata = make("p", "meal-time", `Ate at ${clockFormat.format(reportStamp(meal.at))}`);
-    if (meal.capturedAt) metadata.textContent += ` · Photo taken ${pointTime(reportStamp(meal.capturedAt))}`;
+    title.dir = "auto";
+    const metadata = make("p", "meal-time", t("Ate at {time}", { time: dateFormat("clock", reportStamp(meal.at)) }));
+    if (meal.capturedAt) metadata.textContent += " · " + t("Photo taken {time}", { time: pointTime(reportStamp(meal.capturedAt)) });
     content.append(title, metadata);
-    if (meal.ingredients) content.append(make("p", "meal-ingredients", meal.ingredients));
+    if (meal.ingredients) {
+      const ingredients = make("p", "meal-ingredients", meal.ingredients);
+      ingredients.dir = "auto";
+      content.append(ingredients);
+    }
     const nutrition = make("div", "meal-nutrition");
     for (const key of nutritionKeys) {
-      if (meal[key] != null) nutrition.append(make("span", "", `${meal[key]} g ${key}`));
+      if (meal[key] != null) nutrition.append(make("span", "", macroText(meal[key], key)));
     }
     if (nutrition.childElementCount) content.append(nutrition);
     const actions = make("div", "meal-actions");
-    const glucose = make("button", "text-button", "View glucose");
+    const glucose = make("button", "text-button", t("View glucose"));
     glucose.onclick = () => { state.focusMealId = meal.id; navigateTo("overview"); };
-    const edit = make("button", "text-button", "Edit");
+    const edit = make("button", "text-button", t("Edit"));
     edit.onclick = () => openMealEditor(meal);
-    const remove = make("button", "text-button remove", "Remove");
+    const remove = make("button", "text-button remove", t("Remove"));
     remove.onclick = () => removeMeal(meal);
     actions.append(glucose, edit, remove);
     content.append(actions);
@@ -726,7 +747,7 @@ function renderMeals() {
     const empty = make("div", "panel meals-empty");
     const icon = make("span", "metric-icon");
     icon.dataset.icon = "meal";
-    empty.append(icon, make("h2", "", "No meals logged yet"), make("p", "", "Add a meal with its time and an optional photo."));
+    empty.append(icon, make("h2", "", t("No meals logged yet")), make("p", "", t("Add a meal with its time and an optional photo.")));
     $("meals-list").append(empty);
     setIcons(empty);
   }
@@ -739,7 +760,7 @@ function renderMeals() {
 }
 
 async function removeMeal(meal) {
-  if (!window.confirm(`Remove “${meal.name}” and its photo from meal history?`)) return;
+  if (!window.confirm(t("Remove “{meal}” and its photo from meal history?", { meal: meal.name }))) return;
   try {
     await library("delete", meal.id, "meals");
     state.meals = state.meals.filter(({ id }) => id !== meal.id);
@@ -758,8 +779,9 @@ function renderPhoto() {
   $("remove-photo").hidden = !previewUrl;
   if (previewUrl) $("meal-preview").src = previewUrl;
   else $("meal-preview").removeAttribute("src");
-  $("meal-photo-meta").textContent = mealDraft.capturedAt ? `Photo taken ${pointTime(reportStamp(mealDraft.capturedAt))}`
-    : mealDraft.photo ? "Photo attached" : "Optional";
+  const capturedAt = mealDraft.capturedAt;
+  setLocalized($("meal-photo-meta"), capturedAt ? () => t("Photo taken {time}", { time: pointTime(reportStamp(capturedAt)) })
+    : mealDraft.photo ? "Photo attached" : "Optional");
 }
 
 function openMealEditor(meal, suggested) {
@@ -769,7 +791,7 @@ function openMealEditor(meal, suggested) {
   const at = entry?.at ?? localMinute();
   mealDraft = { id: meal?.id, photo: entry?.photo ?? null, capturedAt: entry?.capturedAt ?? null, initialAt: at, atEdited: false };
   for (const key of ["name", "at", "ingredients", ...nutritionKeys]) form.elements[key].value = key === "at" ? at : entry?.[key] ?? "";
-  $("meal-editor-title").textContent = meal ? "Edit meal" : "Add meal";
+  setLocalized($("meal-editor-title"), meal ? "Edit meal" : "Add meal");
   $("meal-form-error").hidden = true;
   renderPhoto();
   $("meal-editor").showModal();
@@ -777,7 +799,7 @@ function openMealEditor(meal, suggested) {
 }
 
 function showMealFormError(message) {
-  $("meal-form-error").textContent = message;
+  setLocalized($("meal-form-error"), message);
   $("meal-form-error").hidden = false;
 }
 
@@ -933,17 +955,17 @@ const retryProfileButton = $("retry-profile");
 async function loadProfile() {
   saveProfileButton.disabled = true;
   retryProfileButton.hidden = true;
-  profileStatus.textContent = "Opening browser storage…";
+  setLocalized(profileStatus, "Opening browser storage…");
   try {
     const [saved] = await library("getAll", undefined, "profile");
     for (const input of profileFields) {
       if (!editedProfileFields.has(input.name)) input.value = saved?.[input.name] ?? "";
     }
-    profileStatus.textContent = "";
+    setLocalized(profileStatus, "");
     saveProfileButton.disabled = false;
   } catch (error) {
-    profileStatus.textContent = error.message === STORAGE_BLOCKED
-      ? STORAGE_BLOCKED : "SweetBot couldn’t open your local profile.";
+    setLocalized(profileStatus, error.message === STORAGE_BLOCKED
+      ? STORAGE_BLOCKED : "SweetBot couldn’t open your local profile.");
     retryProfileButton.hidden = false;
   }
 }
@@ -961,13 +983,13 @@ profileForm.addEventListener("submit", async (event) => {
       ? (input.value === "" ? null : input.valueAsNumber) : input.value.trim();
   }
   saveProfileButton.disabled = true;
-  profileStatus.textContent = "Saving profile…";
+  setLocalized(profileStatus, "Saving profile…");
   try {
     await library("put", profile, "profile");
-    profileStatus.textContent = "Profile saved on this device.";
+    setLocalized(profileStatus, "Profile saved on this device.");
   } catch (error) {
-    profileStatus.textContent = error.message === STORAGE_BLOCKED
-      ? STORAGE_BLOCKED : "SweetBot couldn’t save this profile. Your entries are still here.";
+    setLocalized(profileStatus, error.message === STORAGE_BLOCKED
+      ? STORAGE_BLOCKED : "SweetBot couldn’t save this profile. Your entries are still here.");
   } finally {
     saveProfileButton.disabled = false;
   }
@@ -975,3 +997,4 @@ profileForm.addEventListener("submit", async (event) => {
 
 retryProfileButton.onclick = loadProfile;
 loadProfile();
+document.addEventListener("sweetbot-language-change", showView);

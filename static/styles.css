@@ -21,7 +21,7 @@ a { color: inherit; }
 [data-icon] svg { display: block; width: 19px; height: 19px; }
 
 .sidebar {
-  position: fixed; inset: 0 auto 0 0; width: 226px;
+  position: fixed; inset-block: 0; inset-inline-start: 0; width: 226px;
   display: flex; flex-direction: column; padding: 30px 17px 20px;
   background: var(--dark); color: #f5faf7;
 }
@@ -29,7 +29,7 @@ a { color: inherit; }
 .brand-mark { width: 36px; height: 36px; background: #b6f2ce; color: #154e3b; border-radius: 11px; }
 .brand-mark svg { width: 23px; height: 23px; }
 nav { display: grid; gap: 7px; }
-.nav-button { display: flex; align-items: center; gap: 11px; padding: 11px 12px; border: 1px solid transparent; border-radius: 9px; color: #c0cdc6; background: transparent; text-align: left; font-size: 15px; }
+.nav-button { display: flex; align-items: center; gap: 11px; padding: 11px 12px; border: 1px solid transparent; border-radius: 9px; color: #c0cdc6; background: transparent; text-align: start; font-size: 15px; }
 .nav-button:hover { background: #26342e; }
 .nav-button[aria-current="page"] { color: #ccf8dd; background: #233a30; border-color: #345043; font-weight: 650; }
 .privacy { margin-top: auto; padding: 15px 8px 0; border-top: 1px solid #314139; display: flex; gap: 10px; align-items: center; color: #b5c8be; }
@@ -37,7 +37,7 @@ nav { display: grid; gap: 7px; }
 .privacy strong { color: #e0eee6; font-size: 13px; }
 .privacy small { font-size: 12px; margin-top: 3px; }
 
-main { margin-left: 226px; }
+main { margin-inline-start: 226px; }
 .page { max-width: 1450px; margin: auto; padding: 39px clamp(22px, 3.7vw, 58px) 50px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 29px; }
 h1, h2, h3, p { margin: 0; }
@@ -68,7 +68,7 @@ p { color: var(--muted); line-height: 1.5; }
 .metric-icon { background: #e8f4ee; color: #117355; border-radius: 8px; width: 28px; height: 28px; flex: 0 0 auto; }
 .metric-icon svg { width: 16px; height: 16px; }
 .metric-value { margin-top: 12px; font-size: clamp(25px, 3vw, 37px); font-weight: 730; letter-spacing: -.06em; line-height: 1; white-space: nowrap; }
-.metric-value small { margin-left: 5px; color: var(--muted); font-size: 13px; letter-spacing: 0; font-weight: 650; }
+.metric-value small { margin-inline-start: 5px; color: var(--muted); font-size: 13px; letter-spacing: 0; font-weight: 650; }
 .metric-meta { margin-top: 9px; color: var(--muted); font-size: 13px; }
 .panel { margin-bottom: 17px; overflow: hidden; }
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 19px 21px 14px; }
@@ -110,7 +110,7 @@ canvas { display: block; width: 100%; height: 294px; touch-action: pan-y; outlin
 
 @media (max-width: 950px) {
   .sidebar { width: 172px; }
-  main { margin-left: 172px; }
+  main { margin-inline-start: 172px; }
   .page { padding-inline: 23px; }
   .metric { padding-inline: 12px; }
   .metric-label { gap: 5px; }
@@ -234,3 +234,15 @@ dialog::backdrop { background: #13221ccc; }
 .agent-diagnostics summary { cursor: pointer; font-weight: 650; color: #315347; }
 .agent-diagnostics ol { list-style: none; margin: 8px 0 0; padding: 9px 11px; border-radius: 8px; background: #eef4f0; color: #3e5148; font: 13px/1.6 ui-monospace, monospace; overflow-wrap: anywhere; }
 .agent-diagnostics ol:empty { display: none; }
+
+.language-picker { display: grid; gap: 5px; margin: 17px 8px; font-size: 13px; color: #d4e6dc; }
+.language-picker select { max-width: 100%; color: #effaf3; background: #24382f; border: 1px solid #40564a; border-radius: 7px; padding: 6px 8px; font: inherit; }
+.language-picker select:focus-visible { outline: 2px solid #ade9cc; outline-offset: 2px; }
+[dir="rtl"] { font-family: system-ui, "Arial Hebrew", Arial, sans-serif; }
+[dir="rtl"] h1, [dir="rtl"] h2, [dir="rtl"] .metric-value { letter-spacing: normal; }
+[dir="rtl"] .date-nav [dir="auto"] { text-align: center; }
+[dir="rtl"] .agent-diagnostics ol { font-family: system-ui, "Arial Hebrew", Arial, sans-serif; }
+@media (max-width: 740px) {
+  .language-picker { display: flex; align-items: center; gap: 6px; margin: 0; }
+  .language-picker select { padding-block: 4px; }
+}

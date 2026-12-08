@@ -75,7 +75,7 @@ def openai_error(error):
                       reason="provider_error", provider_status=status)
 
 
-def estimate_photo(image):
+def estimate_photo(image, *, language="en"):
     if not image.startswith(b"\xff\xd8\xff"):
         raise AgentError(400, "Choose a photo that SweetBot can convert to JPEG.", reason="invalid_photo")
     key = os.environ.get("OPENAI_API_KEY")
@@ -86,7 +86,10 @@ def estimate_photo(image):
     payload = {
         "model": model,
         "store": False,
-        "instructions": INSTRUCTIONS,
+        "instructions": INSTRUCTIONS + (
+            " Write all food names and portion descriptions in Hebrew." if language == "he"
+            else " Write all food names and portion descriptions in English."
+        ),
         "input": [{
             "role": "user",
             "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64," + encoded}],
