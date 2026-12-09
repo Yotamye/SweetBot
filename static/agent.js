@@ -1,9 +1,10 @@
 "use strict";
 
-const agent = { photo: null, photoUrl: null, jpeg: null, capture: null, configured: false, request: null };
+const MAX_AGENT_PHOTOS = 5;
+const agent = { photos: [], preparing: false, configured: false, request: null };
 
-function setAgentStatus(message, error = false) {
-  setLocalized($("agent-status"), message);
+function setAgentStatus(message, error = false, values) {
+  setLocalized($("agent-status"), message, values);
   $("agent-status").classList.toggle("form-error", error);
 }
 
@@ -68,50 +69,92 @@ async function prepareAgentPhoto(file, url) {
   return { upload: await stripJpegMetadata(jpeg), capturedAt: await photoCaptureTime(file) };
 }
 
-async function selectAgentPhoto(input) {
-  const file = input.files[0];
-  input.value = "";
-  if (!file) return;
+function encodeMealPhoto(upload) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",", 2)[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(upload);
+  });
+}
+
+function invalidateEstimate() {
   if (agent.request) {
     agent.request.abort();
-    agentLog("Stopped waiting for the previous estimate after a new photo was selected.");
+    agent.request = null;
+    agentLog("Stopped waiting for the previous estimate after the photos changed.");
   }
-  agent.request = null;
-  if (agent.photoUrl) URL.revokeObjectURL(agent.photoUrl);
-  agent.photo = file;
-  agent.jpeg = null;
-  agent.capture = null;
-  const url = URL.createObjectURL(file);
-  agent.photoUrl = url;
-  const preview = $("agent-photo-preview");
-  preview.hidden = true;
-  $("estimate-meal").disabled = true;
+  setLocalized($("estimate-meal"), "Estimate nutrition");
   $("agent-results").hidden = true;
-  setAgentStatus("Opening photo…");
-  agentLog("Preparing photo in the browser.");
+}
+
+function renderAgentPhotos() {
+  const list = $("agent-photo-previews");
+  list.hidden = !agent.photos.length;
+  list.replaceChildren(...agent.photos.map(({ url }, index) => {
+    const item = make("li", "agent-preview");
+    const image = make("img");
+    image.src = url;
+    image.alt = t("Meal photo {number}", { number: index + 1 });
+    const remove = make("button", "text-button", t("Remove"));
+    remove.type = "button";
+    remove.disabled = agent.preparing;
+    remove.setAttribute("aria-label", t("Remove meal photo {number}", { number: index + 1 }));
+    remove.onclick = () => {
+      URL.revokeObjectURL(url);
+      agent.photos.splice(index, 1);
+      invalidateEstimate();
+      renderAgentPhotos();
+      updateAgentAvailability();
+      (list.querySelectorAll("button")[index] || list.lastElementChild?.querySelector("button") || $("agent-photo")).focus();
+    };
+    item.append(image, remove);
+    return item;
+  }));
+}
+
+async function selectAgentPhotos(input) {
+  const files = [...input.files];
+  input.value = "";
+  if (!files.length || agent.preparing) return;
+  if (agent.photos.length + files.length > MAX_AGENT_PHOTOS) {
+    setAgentStatus("You can add up to 5 photos per meal.", true);
+    return;
+  }
+  invalidateEstimate();
+  agent.preparing = true;
+  $("agent-photo").disabled = $("agent-camera").disabled = true;
+  renderAgentPhotos();
+  updateAgentAvailability();
+  agentLog("Preparing photos in the browser.");
+  const added = [];
+  let failure;
   try {
-    const { upload, capturedAt } = await prepareAgentPhoto(file, url);
-    if (agent.photoUrl !== url) return;
-    agent.jpeg = upload;
-    agent.capture = capturedAt;
-    preview.src = url;
-    preview.hidden = false;
-    agentLog("Photo ready. Image metadata removed from the upload copy.");
-    updateAgentAvailability();
+    for (const file of files) {
+      const photo = { file, url: URL.createObjectURL(file) };
+      added.push(photo);
+      Object.assign(photo, await prepareAgentPhoto(file, photo.url));
+    }
+    agent.photos.push(...added);
+    agentLog("Photos ready. Image metadata removed from the upload copies.");
   } catch (error) {
-    if (agent.photoUrl !== url) return;
-    URL.revokeObjectURL(url);
-    agent.photoUrl = null;
-    agent.photo = null;
-    setAgentStatus(error.message, true);
+    for (const photo of added) URL.revokeObjectURL(photo.url);
+    failure = error;
     agentLog("Photo preparation failed.");
+  } finally {
+    agent.preparing = false;
+    $("agent-photo").disabled = $("agent-camera").disabled = false;
+    renderAgentPhotos();
+    updateAgentAvailability();
+    if (failure) setAgentStatus(failure.message, true);
   }
 }
 
 function updateAgentAvailability() {
-  $("estimate-meal").disabled = !agent.configured || !agent.jpeg || Boolean(agent.request);
-  if (!agent.configured) setAgentStatus("Add OPENAI_API_KEY to the SweetBot .env file and restart SweetBot to enable estimates.");
-  else if (agent.jpeg) setAgentStatus("Photo ready to estimate.");
+  $("estimate-meal").disabled = !agent.configured || !agent.photos.length || agent.preparing || Boolean(agent.request);
+  if (agent.preparing) setAgentStatus("Opening photos…");
+  else if (!agent.configured) setAgentStatus("Add OPENAI_API_KEY to the SweetBot .env file and restart SweetBot to enable estimates.");
+  else if (agent.photos.length) setAgentStatus("{count} of 5 photos added.", false, { count: agent.photos.length });
   else setAgentStatus("Choose a meal photo to begin.");
 }
 
@@ -196,7 +239,7 @@ function renderEstimateTotals() {
 
 $("agent-upload").onsubmit = async (event) => {
   event.preventDefault();
-  if (!agent.jpeg || !agent.configured || agent.request) return;
+  if (!agent.photos.length || !agent.configured || agent.preparing || agent.request) return;
   const request = new AbortController();
   agent.request = request;
   const button = $("estimate-meal");
@@ -204,7 +247,7 @@ $("agent-upload").onsubmit = async (event) => {
   setLocalized(button, "Estimating…");
   $("agent-results").hidden = true;
   $("agent-diagnostics").open = true;
-  setAgentStatus("Sending photo to the local SweetBot server…");
+  setAgentStatus("Sending photos to the local SweetBot server…");
   agentLog("Estimate requested. Waiting for the server.");
   const started = performance.now();
   const slow = setTimeout(() => {
@@ -214,9 +257,10 @@ $("agent-upload").onsubmit = async (event) => {
   }, 8000);
   const timeout = setTimeout(() => request.abort(), 55000);
   try {
+    const images = await Promise.all(agent.photos.map(({ upload }) => encodeMealPhoto(upload)));
     const response = await fetch("/api/agent/estimate", {
-      method: "POST", headers: { "Content-Type": "image/jpeg", "X-SweetBot-Language": activeLanguage() },
-      body: agent.jpeg, signal: request.signal,
+      method: "POST", headers: { "Content-Type": "application/json", "X-SweetBot-Language": activeLanguage() },
+      body: JSON.stringify({ images }), signal: request.signal,
     });
     const result = await response.json().catch(() => null);
     if (agent.request !== request) return;
@@ -240,6 +284,7 @@ $("agent-upload").onsubmit = async (event) => {
       return;
     }
     if (result.items.length) {
+      $("agent-cover-hint").hidden = agent.photos.length < 2;
       displayEstimate(result.items);
       setAgentStatus("Estimate ready to review.");
       agentLog("Estimate ready to review.");
@@ -259,7 +304,7 @@ $("agent-upload").onsubmit = async (event) => {
     clearTimeout(timeout);
     if (agent.request === request) {
       agent.request = null;
-      button.disabled = !agent.configured || !agent.jpeg;
+      button.disabled = !agent.configured || !agent.photos.length || agent.preparing;
     }
     if (!agent.request) setLocalized(button, "Estimate nutrition");
   }
@@ -268,10 +313,11 @@ $("agent-upload").onsubmit = async (event) => {
 $("estimate-form").oninput = renderEstimateTotals;
 $("estimate-form").onsubmit = (event) => {
   event.preventDefault();
-  if ($("agent-results").hidden || !agent.photo) return;
+  const photo = agent.photos[0];
+  if ($("agent-results").hidden || !photo) return;
   const items = readEstimate();
   if (items.some((item) => !item.name)) return;
-  openSuggestedMeal(agent.photo, agent.capture, items);
+  openSuggestedMeal(photo.file, photo.capturedAt, items);
 };
 
 function openSuggestedMeal(photo, capturedAt, items = []) {
@@ -283,9 +329,10 @@ function openSuggestedMeal(photo, capturedAt, items = []) {
   });
 }
 
-for (const id of ["agent-photo", "agent-camera"]) $(id).onchange = () => selectAgentPhoto($(id));
+for (const id of ["agent-photo", "agent-camera"]) $(id).onchange = () => selectAgentPhotos($(id));
 document.addEventListener("sweetbot-language-change", () => {
   renderAgentLog();
+  renderAgentPhotos();
   for (const caption of document.querySelectorAll("[data-food-label]")) caption.textContent = t(caption.dataset.foodLabel);
   if (!$("agent-results").hidden) renderEstimateTotals();
 });

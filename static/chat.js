@@ -78,15 +78,6 @@ async function chooseChatPhoto(input) {
   renderChatControls();
 }
 
-function encodeChatPhoto(photo) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result.split(",", 2)[1]);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(photo.upload);
-  });
-}
-
 $("chat-form").onsubmit = async (event) => {
   event.preventDefault();
   if (chatSend.disabled) return;
@@ -104,7 +95,7 @@ $("chat-form").onsubmit = async (event) => {
   const timeout = setTimeout(() => request.abort(), 55000);
   try {
     const body = { text: message.text, history };
-    if (message.photo) body.image = await encodeChatPhoto(message.photo);
+    if (message.photo) body.image = await encodeMealPhoto(message.photo.upload);
     if (chat.request !== request) return;
     const response = await fetch("/api/agent/chat", {
       method: "POST", signal: request.signal,

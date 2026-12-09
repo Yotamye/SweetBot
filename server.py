@@ -7,6 +7,7 @@ import logging
 import os
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from threading import BoundedSemaphore
 from time import monotonic
@@ -27,10 +28,14 @@ FILES = {
 }
 MAX_PDF_BYTES = 20 * 1024 * 1024
 MAX_PHOTO_BYTES = 4 * 1024 * 1024
+MAX_ESTIMATE_PHOTOS = 5
+MAX_ESTIMATE_BYTES = 4 * ((MAX_PHOTO_BYTES + 2) // 3) * MAX_ESTIMATE_PHOTOS + 1024
 MAX_CHAT_BYTES = 6 * 1024 * 1024
 IMPORT_SLOT = BoundedSemaphore()
 PHOTO_SLOT = BoundedSemaphore()
 LOGGER = logging.getLogger("sweetbot.meal_agent")
+HTTP_LOGGER = logging.getLogger("sweetbot.http")
+API_ROUTES = {"/api/import", "/api/agent/status", "/api/agent/estimate", "/api/agent/chat"}
 
 
 def load_local_api_key(path=STATIC.parent / ".env"):
@@ -53,6 +58,11 @@ def load_local_api_key(path=STATIC.parent / ".env"):
 
 
 class SweetBotHandler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        path = self.path.split("?", 1)[0]
+        route = path if path in FILES or path in API_ROUTES else "(unknown route)"
+        HTTP_LOGGER.info("%s %s → HTTP %s", self.command, route, code)
+
     def send_body(self, status, mime, data):
         self.send_response(status)
         self.send_header("Content-Type", mime)
@@ -76,10 +86,11 @@ class SweetBotHandler(BaseHTTPRequestHandler):
         # Serve replaces these headers. The local listener is never exposed directly to the network.
         phone_host = getattr(self.server, "phone_host", None)
         phone_user = getattr(self.server, "phone_user", None)
-        if (phone_host and phone_user and host == phone_host
+        login = self.headers.get("Tailscale-User-Login", "").strip().casefold()
+        if (phone_host and host == phone_host
                 and self.headers.get("X-Forwarded-Host", "").lower() == phone_host
                 and self.headers.get("X-Forwarded-Proto") == "https"
-                and self.headers.get("Tailscale-User-Login", "").casefold() == phone_user):
+                and login and (phone_user is None or login == phone_user)):
             return f"https://{host}"
         return None
 
@@ -153,6 +164,22 @@ class SweetBotHandler(BaseHTTPRequestHandler):
         except (AttributeError, KeyError, TypeError, ValueError):
             raise AgentError(400, "Choose a photo or write a message that SweetBot can send.", reason="invalid_chat") from None
 
+    def read_estimate_photos(self, data, content_type):
+        try:
+            if content_type == "image/jpeg":
+                photos = [data]
+            else:
+                images = json.loads(data)["images"]
+                if not isinstance(images, list) or not 1 <= len(images) <= MAX_ESTIMATE_PHOTOS:
+                    raise ValueError
+                photos = [base64.b64decode(image, validate=True) for image in images]
+            if not all(0 < len(photo) <= MAX_PHOTO_BYTES for photo in photos):
+                raise ValueError
+            return photos
+        except (KeyError, TypeError, ValueError, RecursionError):
+            raise AgentError(400, "Choose 1 to 5 photos that SweetBot can convert to JPEG under 4 MB each.",
+                             reason="invalid_photo") from None
+
     def respond_to_agent(self, size):
         chat = self.path == "/api/agent/chat"
         action = "Chat" if chat else "Estimate"
@@ -163,8 +190,11 @@ class SweetBotHandler(BaseHTTPRequestHandler):
             content_type = self.headers.get_content_type()
             if chat and (content_type != "application/json" or not 0 < size <= MAX_CHAT_BYTES):
                 raise AgentError(400, "Choose a photo or write a message that SweetBot can send.", reason="invalid_chat")
-            if not chat and (content_type != "image/jpeg" or not 0 < size <= MAX_PHOTO_BYTES):
-                raise AgentError(400, "Choose a photo that SweetBot can convert to a JPEG under 4 MB.", reason="invalid_photo")
+            if not chat:
+                estimate_limits = {"image/jpeg": MAX_PHOTO_BYTES, "application/json": MAX_ESTIMATE_BYTES}
+                if not 0 < size <= estimate_limits.get(content_type, 0):
+                    raise AgentError(400, "Choose 1 to 5 photos that SweetBot can convert to JPEG under 4 MB each.",
+                                     reason="invalid_photo")
             if not PHOTO_SLOT.acquire(blocking=False):
                 raise AgentError(409, "SweetBot is processing another AI request. Try again shortly.", reason="busy")
             try:
@@ -174,7 +204,7 @@ class SweetBotHandler(BaseHTTPRequestHandler):
                 if chat:
                     result = chat_reply(*self.read_chat(data), language=language)
                 else:
-                    result = estimate_photo(data, language=language)
+                    result = estimate_photo(self.read_estimate_photos(data, content_type), language=language)
             finally:
                 PHOTO_SLOT.release()
         except AgentError as error:
@@ -199,20 +229,35 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--port", type=int, default=8765)
     cli.add_argument("--phone-url", help="HTTPS URL printed by Tailscale Serve")
-    cli.add_argument("--phone-user", help="Tailscale login allowed to access the phone URL")
+    cli.add_argument("--phone-user", help="Optional single Tailscale login allowed to access the phone URL")
     options = cli.parse_args()
     phone_host = None
-    if options.phone_url is not None or options.phone_user is not None:
-        match = re.fullmatch(r"https://([a-z0-9-]+\.[a-z0-9-]+\.ts\.net)/?", options.phone_url or "", re.IGNORECASE)
-        if not match or not (options.phone_user or "").strip():
-            cli.error("Pass both the HTTPS Tailscale Serve URL (--phone-url) and your Tailscale login (--phone-user).")
+    if options.phone_url is not None:
+        match = re.fullmatch(r"https://([a-z0-9-]+\.[a-z0-9-]+\.ts\.net)/?", options.phone_url, re.IGNORECASE)
+        if not match:
+            cli.error("--phone-url must be the HTTPS address printed by Tailscale Serve.")
         phone_host = match[1].lower()
+    phone_user = (options.phone_user or "").strip().casefold() or None
+    if options.phone_user is not None and (phone_host is None or phone_user is None):
+        cli.error("--phone-user requires a non-empty Tailscale login and --phone-url.")
     load_local_api_key()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    log_format = "%(asctime)s %(levelname)s %(name)s %(message)s"
+    logging.basicConfig(level=logging.INFO, format=log_format)
+    log_dir = STATIC.parent / ".logs"
+    log_path = log_dir / "sweetbot.log"
+    try:
+        log_dir.mkdir(mode=0o700, exist_ok=True)
+        disk_log = RotatingFileHandler(log_path, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    except OSError:
+        logging.getLogger("sweetbot").warning("File logging is unavailable. Logging to the terminal.")
+    else:
+        disk_log.setFormatter(logging.Formatter(log_format))
+        logging.getLogger().addHandler(disk_log)
     with ThreadingHTTPServer(("127.0.0.1", options.port), SweetBotHandler) as server:
         server.phone_host = phone_host
-        server.phone_user = options.phone_user.strip().casefold() if phone_host else None
+        server.phone_user = phone_user
         print(f"SweetBot is ready at http://127.0.0.1:{server.server_port}", flush=True)
+        logging.getLogger("sweetbot").info("SweetBot is listening on port %d.", server.server_port)
         if phone_host:
             print(f"Private iPhone URL: https://{phone_host}/", flush=True)
         try:

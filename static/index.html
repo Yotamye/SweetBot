@@ -91,56 +91,35 @@
         <div id="meals-list"></div>
       </section>
       <section id="agent" aria-label="Meal agent" hidden>
-        <div class="agent-layout">
-          <div>
-            <section class="panel agent-panel" aria-labelledby="photo-title">
-              <h2 id="photo-title">Analyze a meal photo</h2>
-              <form id="agent-upload" class="meal-fields agent-form">
-                <div class="meal-photo-field">
-                  <img id="agent-photo-preview" class="agent-preview" alt="Selected meal photo" hidden>
-                  <div class="photo-actions">
-                    <label class="photo-control">Choose photo<input id="agent-photo" type="file" accept="image/*"></label>
-                    <label class="photo-control camera">Take photo<input id="agent-camera" type="file" accept="image/*" capture="environment"></label>
-                  </div>
-                </div>
-                <p class="field-hint">Estimating sends a resized copy of the photo to OpenAI without its metadata, your profile, or your glucose history.</p>
-                <p id="agent-status" class="field-hint" role="status"></p>
-                <button id="estimate-meal" class="primary-button" type="submit" disabled>Estimate nutrition</button>
-              </form>
-              <details id="agent-diagnostics" class="agent-diagnostics">
-                <summary>Estimate log</summary>
-                <ol id="agent-log" aria-live="polite"></ol>
-              </details>
-            </section>
-            <section class="panel agent-panel" id="agent-results" aria-labelledby="estimate-title" hidden>
-              <h2 id="estimate-title">Review the estimate</h2>
-              <p>Confirm the foods and portions. Update nutrition from the label, a measured portion, or a reliable source before using the carb total.</p>
-              <form id="estimate-form" class="meal-fields agent-form">
-                <div id="estimated-foods" class="estimated-foods"></div>
-                <div class="nutrition-fields estimate-totals" id="estimate-totals"></div>
-                <button class="primary-button" type="submit">Continue to meal log</button>
-              </form>
-            </section>
-          </div>
-          <aside class="panel agent-panel learn-panel">
-            <h2>Type 1 diabetes</h2>
-            <details open>
-              <summary>What Type 1 means</summary>
-              <p>The immune system destroys the cells in the pancreas that make insulin. People with Type 1 diabetes need insulin to manage glucose.</p>
-              <a href="https://www.niddk.nih.gov/health-information/diabetes/overview/what-is-diabetes/type-1-diabetes" target="_blank" rel="noopener noreferrer">NIDDK guide to Type 1 diabetes</a>
-            </details>
-            <details>
-              <summary>Carbs, activity, and glucose</summary>
-              <p>Food, physical activity, and current glucose are part of managing Type 1 diabetes. A photo can suggest what is on the plate, but portion size and hidden ingredients can change the carb count.</p>
-              <a href="https://www.niddk.nih.gov/health-information/diabetes/overview/what-is-diabetes/type-1-diabetes#manage" target="_blank" rel="noopener noreferrer">NIDDK guide to managing Type 1</a>
-            </details>
-            <details>
-              <summary>Carb ratio and the pump</summary>
-              <p>Your insulin-to-carb ratio describes how many grams of carbohydrate one unit of insulin is intended to cover. Use your MiniMed bolus tool and diabetes care plan for dose and timing. The pump can account for current glucose and active insulin.</p>
-              <a href="https://www.medtronicdiabetes.com/sites/default/files/library/download-library/user-guides/MiniMed-780G-system-user-guide.pdf#page=55" target="_blank" rel="noopener noreferrer">MiniMed 780G user guide</a>
-            </details>
-          </aside>
-        </div>
+        <section class="panel agent-panel" aria-labelledby="photo-title">
+          <h2 id="photo-title">Analyze meal photos</h2>
+          <form id="agent-upload" class="meal-fields agent-form">
+            <div class="meal-photo-field">
+              <ul id="agent-photo-previews" class="agent-previews" aria-label="Selected meal photos" hidden></ul>
+              <div class="photo-actions">
+                <label class="photo-control">Choose photos<input id="agent-photo" type="file" accept="image/*" multiple></label>
+                <label class="photo-control camera">Take photo<input id="agent-camera" type="file" accept="image/*" capture="environment"></label>
+              </div>
+            </div>
+            <p class="field-hint">Add up to 5 photos of the same meal. SweetBot sends resized copies to OpenAI with photo metadata removed.</p>
+            <p id="agent-status" class="field-hint" role="status"></p>
+            <button id="estimate-meal" class="primary-button" type="submit" disabled>Estimate nutrition</button>
+          </form>
+          <details id="agent-diagnostics" class="agent-diagnostics">
+            <summary>Estimate log</summary>
+            <ol id="agent-log" aria-live="polite"></ol>
+          </details>
+        </section>
+        <section class="panel agent-panel" id="agent-results" aria-labelledby="estimate-title" hidden>
+          <h2 id="estimate-title">Review the estimate</h2>
+          <p>Confirm the foods and portions. Update nutrition from the label, a measured portion, or a reliable source before using the carb total.</p>
+          <form id="estimate-form" class="meal-fields agent-form">
+            <div id="estimated-foods" class="estimated-foods"></div>
+            <div class="nutrition-fields estimate-totals" id="estimate-totals"></div>
+            <p id="agent-cover-hint" class="field-hint" hidden>The meal log uses the first photo.</p>
+            <button class="primary-button" type="submit">Continue to meal log</button>
+          </form>
+        </section>
       </section>
       <section id="chat" class="panel chat-panel" aria-label="Chat" hidden>
         <header class="chat-header"><h2>Conversation</h2><button id="new-chat" class="text-button" type="button" disabled>New chat</button></header>

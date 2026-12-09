@@ -151,6 +151,13 @@ function notice(message, error = false, values) {
   $("notice").classList.toggle("error", error);
 }
 
+function viewReport(report) {
+  state.summaryReportId = report.id;
+  state.focusMealId = null;
+  state.end = stamp(report.end);
+  navigateTo("overview");
+}
+
 async function importPdf(file) {
   if (!file) return;
   const button = $("import-button");
@@ -162,7 +169,9 @@ async function importPdf(file) {
     });
     const report = await response.json();
     if (!response.ok) throw new Error(report.error || "The PDF could not be imported.");
-    if (state.reports.some((entry) => entry.id === report.id)) {
+    const saved = state.reports.find((entry) => entry.id === report.id);
+    if (saved) {
+      viewReport(saved);
       notice("This PDF is already in your report library.");
       return;
     }
@@ -175,11 +184,16 @@ async function importPdf(file) {
       throw new Error("Browser storage is unavailable. SweetBot couldn’t save the report.");
     }
     state.reports.push(report);
-    state.focusMealId = null;
-    state.end = stamp(report.end);
-    location.hash = "#overview";
-    render();
-    notice(() => [t("Imported {count} pages.", { count: report.pages }), ...report.warnings.map((warning) => t(warning))].join(" "));
+    viewReport(report);
+    const summary = glucoseSummary(report);
+    const warnings = summary?.estimated
+      ? report.warnings.filter((warning) => warning !== "No Assessment and Progress summary was found.")
+      : report.warnings;
+    notice(() => [
+      t("Imported {count} pages.", { count: report.pages }),
+      ...(summary?.estimated ? [t("Glucose statistics were estimated from the report charts.")] : []),
+      ...warnings.map((warning) => t(warning)),
+    ].join(" "));
   } catch (error) {
     notice(error.message, true);
   } finally {
@@ -214,11 +228,59 @@ function showView() {
   render();
 }
 
+function chartSummary(report, start, end) {
+  if (report.unit !== "mg/dL") return null;
+  let minutes = 0;
+  let glucoseMinutes = 0;
+  let inRangeMinutes = 0;
+  for (const [day, { segments }] of Object.entries(report.days)) {
+    if (day < start || day > end) continue;
+    for (const segment of segments) {
+      for (let index = 1; index < segment.length; index++) {
+        const [start, first] = segment[index - 1];
+        const [end, last] = segment[index];
+        const duration = end - start;
+        // CareLink plots samples five minutes apart. A six-minute step allows for coordinate rounding.
+        if (duration <= 0 || duration > 6 || !Number.isFinite(first) || !Number.isFinite(last)) continue;
+        minutes += duration;
+        glucoseMinutes += duration * (first + last) / 2;
+        const low = Math.min(first, last);
+        const high = Math.max(first, last);
+        const fractionInRange = low === high ? Number(low >= 70 && low <= 180)
+          : Math.max(0, Math.min(180, high) - Math.max(70, low)) / (high - low);
+        inRangeMinutes += duration * fractionInRange;
+      }
+    }
+  }
+  if (!minutes) return null;
+  const periodMinutes = (stamp(end) - stamp(start) + DAY) / MINUTE;
+  return {
+    start, end, estimated: true,
+    average: Math.round(glucoseMinutes / minutes),
+    inRange: Math.round(100 * inRangeMinutes / minutes),
+    coverage: Math.round(100 * minutes / periodMinutes),
+  };
+}
+
+function glucoseSummary(report) {
+  const printed = report.summaries[0];
+  if (printed?.average != null && printed.inRange != null) return printed;
+  const estimate = chartSummary(report, printed?.start ?? report.start, printed?.end ?? report.end);
+  return estimate ? { ...estimate, insulin: printed?.insulin } : printed;
+}
+
+function reportSummaryLabel(summary) {
+  const label = summary.estimated ? "Chart estimates · {period}" : "Report summary · {period}";
+  return t(label, { period: period(summary.start, summary.end) });
+}
+
 function createMetrics(report, summary) {
+  const estimated = summary?.estimated;
   const definitions = [
-    ["Average glucose", "activity", "average", report.unit, "Sensor glucose"],
-    ["Time in range", "target", "inRange", "%", report.unit === "mg/dL" ? "70–180 mg/dL" : "CareLink report range"],
-    ["Sensor wear", "clock", "wear", "%", "Reported sensor wear"],
+    ["Average glucose", "activity", "average", report.unit, estimated ? "Estimated sensor glucose" : "Sensor glucose"],
+    ["Time in range", "target", "inRange", "%", estimated ? "Plotted time within 70–180 mg/dL" : report.unit === "mg/dL" ? "70–180 mg/dL" : "CareLink report range"],
+    estimated ? ["Chart coverage", "clock", "coverage", "%", "Share of the report period with plotted data"]
+      : ["Sensor wear", "clock", "wear", "%", "Reported sensor wear"],
     ["Daily insulin", "drop", "insulin", "U", "Average total per day"],
   ];
   $("metrics").replaceChildren(...definitions.map(([label, icon, key, unit, meta]) => {
@@ -294,8 +356,9 @@ function renderOverview() {
   const mealTime = meal ? reportStamp(meal.at) : null;
   const windowEnd = meal ? mealTime + 120 * MINUTE : state.end + DAY;
   const windowStart = meal ? mealTime - 30 * MINUTE : Math.max(earliestStart(), windowEnd - state.range * DAY);
-  const report = reports.find((item) => stamp(item.start) < windowEnd && stamp(item.end) >= windowStart) || reports[0];
-  const summary = report.summaries[0];
+  const inWindow = reports.filter((item) => stamp(item.start) < windowEnd && stamp(item.end) + DAY > windowStart);
+  const report = inWindow.find((item) => item.id === state.summaryReportId) || inWindow[0] || reports[0];
+  const summary = glucoseSummary(report);
   const isDemo = report.id === "demo";
   const graphReports = meal ? state.reports : reports;
   $("meal-focus").hidden = !meal;
@@ -312,7 +375,7 @@ function renderOverview() {
   $("metrics").hidden = Boolean(meal);
   $("report-period").parentElement.parentElement.hidden = Boolean(meal);
   $("context-badge").replaceChildren(make("i"), document.createTextNode(t(isDemo ? "Demo data" : "Imported PDF")));
-  $("report-period").textContent = summary ? t("Report summary · {period}", { period: period(summary.start, summary.end) }) : t("No printed summary in this report");
+  $("report-period").textContent = summary ? reportSummaryLabel(summary) : t("Glucose summary unavailable for this report");
   createMetrics(report, summary);
 
   for (const button of document.querySelectorAll("[data-range]")) {
@@ -377,6 +440,11 @@ function renderReports() {
       list.append(make("li", "", `${t(section)} · ${pdfPage(pages.join(", "))}`));
     }
     detail.append(list);
+    const estimate = glucoseSummary(report);
+    if (estimate?.estimated) {
+      detail.append(make("p", "summary-detail", reportSummaryLabel(estimate)));
+      detail.append(make("p", "summary-detail", t("Estimated from plotted data: {average} mg/dL average, {inRange}% in range, {coverage}% chart coverage.", estimate)));
+    }
     for (const summary of report.summaries) {
       const metrics = [
         ["average", report.unit, "average sensor glucose"], ["inRange", "%", "in range"],
@@ -390,7 +458,7 @@ function renderReports() {
     card.append(detail);
     const actions = make("div", "report-actions");
     const view = make("button", "text-button", t("View dates"));
-    view.onclick = () => { state.focusMealId = null; state.end = stamp(report.end); navigateTo("overview"); };
+    view.onclick = () => viewReport(report);
     const original = make("button", "text-button", t("Open original PDF"));
     original.onclick = () => openOriginal(report);
     const remove = make("button", "text-button remove", t("Remove"));

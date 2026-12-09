@@ -8,6 +8,8 @@ On this Mac, run `./start.command` from the SweetBot folder. The launcher can us
 
 The launcher watches Python, HTML, CSS, JavaScript, and `.env` files. It restarts SweetBot after you save a change and keeps your original launch options. Refresh an open browser tab when you want it to load interface changes.
 
+To follow the server logs from another Terminal window, run `tail -F .logs/sweetbot.log` from the SweetBot folder. The log records request routes, response statuses, and AI request timing. The launcher terminal also shows startup and restart messages.
+
 If that runtime is unavailable, install Python and set up the project environment:
 
 ```sh
@@ -22,18 +24,18 @@ Use **Language** in the sidebar to switch between English and Hebrew. SweetBot r
 
 ## Open SweetBot on an iPhone
 
-Use Tailscale Serve to give the Mac-hosted app a private HTTPS address. Install and sign in to Tailscale on the [Mac](https://tailscale.com/docs/install/mac) and [iPhone](https://tailscale.com/docs/install/ios) with the same account.
+Use Tailscale Serve to give the Mac-hosted app a private HTTPS address. Install and sign in to Tailscale on the [Mac](https://tailscale.com/docs/install/mac) and [iPhone](https://tailscale.com/docs/install/ios). The iPhone's account must have access to the Mac under your Tailscale network's rules.
 
 1. On the Mac, run `tailscale serve --bg 8765` and follow the HTTPS setup prompt if it appears. Copy the HTTPS address it prints. If the command is unavailable with the Mac App Store version, run `/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8765`. [Tailscale CLI on Mac](https://tailscale.com/docs/reference/tailscale-cli?tab=macos)
-2. Stop the previous SweetBot instance, then run the command below from the SweetBot folder. Replace the example address with your Serve URL and the example login with the Tailscale account shown on your iPhone.
+2. Stop the previous SweetBot instance, then run the command below from the SweetBot folder. Replace the example address with your Serve URL.
 
    ```sh
-   ./start.command --phone-url 'https://your-mac.your-tailnet.ts.net' --phone-user 'you@example.com'
+   ./start.command --phone-url 'https://your-mac.your-tailnet.ts.net'
    ```
 
 3. Open the Serve URL in Safari on the iPhone. If you want to use it from the Home Screen, use **Share → Add to Home Screen**, then open SweetBot from there before importing anything. [Apple’s Safari instructions](https://support.apple.com/en-us/guide/iphone/iph42ab2f3a7/ios)
 
-Keep the Mac awake and SweetBot running. SweetBot accepts this private URL only through HTTPS Serve under the configured Tailscale login. The Mac, iPhone Safari, and an iPhone Home Screen web app each keep their own reports, photos, meals, and profile. Import a CareLink PDF from Files on the phone to start its history. [WebKit storage behavior](https://webkit.org/blog/14787/webkit-features-in-safari-17-2/#web-apps)
+Keep the Mac awake and SweetBot running. The private URL accepts signed-in users permitted by your Tailscale network. Add `--phone-user 'you@example.com'` if you want SweetBot to allow a single Tailscale login. The Mac, iPhone Safari, and an iPhone Home Screen web app each keep their own reports, photos, meals, and profile. Import a CareLink PDF from Files on the phone to start its history. [WebKit storage behavior](https://webkit.org/blog/14787/webkit-features-in-safari-17-2/#web-apps)
 
 ## Meal history
 
@@ -45,7 +47,7 @@ The browser stores your meal entries and photos locally. Use **View glucose** on
 
 Use **Profile** to save age, height, weight, the insulin-to-carb ratio recorded in your care plan, your pump and sensor models, and care notes. The browser keeps these details locally. SweetBot uses the profile as a reference.
 
-**Meal agent** includes Type 1 diabetes resources and an optional OpenAI connection for photo-based meal estimates. Put your key in the `.env` file in the SweetBot folder:
+**Meal agent** uses an optional OpenAI connection to estimate nutrition from up to five photos of the same meal. Put your key in the `.env` file in the SweetBot folder:
 
 ```dotenv
 OPENAI_API_KEY=
@@ -55,7 +57,7 @@ Paste the key after `=` and save. SweetBot reloads automatically if it was start
 
 Photo estimates default to GPT-6 Luna with reasoning effort set to `none`. An `OPENAI_MODEL` value in the server's environment overrides the default model.
 
-When you select **Estimate nutrition**, SweetBot sends a resized JPEG without embedded metadata. Review the suggested foods, portions, and nutrition, then choose **Continue to meal log** to edit and save the meal. Use your pump’s bolus tool and diabetes care plan for dose and timing decisions.
+When you select **Estimate nutrition**, SweetBot sends resized JPEG copies without embedded metadata. Review the suggested foods, portions, and nutrition, then choose **Continue to meal log** to edit and save the meal with the first photo. Use your pump’s bolus tool and diabetes care plan for dose and timing decisions.
 
 Open **Chat** to ask questions about food or send a meal photo. The conversation stays open while you switch views and clears when you reload. **Save photo to Meals** opens an editable meal entry with the photo and any available nutrition estimate. Select **Save meal** to add it to your browser’s meal history. You can also save a photo directly from the attachment preview before sending it.
 
