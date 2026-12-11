@@ -8,6 +8,7 @@
   <title>SweetBot · Glucose overview</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/i18n.js" defer></script>
+  <script src="/session.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/agent.js" defer></script>
   <script src="/chat.js" defer></script>
@@ -29,9 +30,32 @@
         <option value="he" lang="he" dir="rtl">עברית</option>
       </select>
     </label>
-    <div class="privacy"><span data-icon="lock"></span><div><strong>Private workspace</strong><small>Stored on this device</small></div></div>
+    <div class="privacy"><span data-icon="lock"></span><div><strong id="account-name"></strong><button id="sign-out" class="text-button" hidden>Sign out</button></div></div>
   </aside>
 
+  <section id="sign-in" class="panel agent-panel sign-in-panel" hidden>
+    <h1>Sign in to SweetBot</h1>
+    <form id="sign-in-form" class="meal-fields agent-form">
+      <label>Account<input name="account" autocomplete="username" required maxlength="120"></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+      <p id="sign-in-status" class="field-hint" role="status"></p>
+      <button class="primary-button" type="submit">Sign in</button>
+    </form>
+    <button id="show-registration" type="button" class="text-button">Create an account</button>
+  </section>
+  <section id="register" class="panel agent-panel sign-in-panel" hidden>
+    <h1>Create a SweetBot account</h1>
+    <form id="register-form" class="meal-fields agent-form">
+      <label>Username<input name="account" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="120" dir="ltr"></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="256" aria-describedby="register-password-hint"></label>
+      <p id="register-password-hint" class="field-hint">Use at least 12 characters.</p>
+      <label>Confirm password<input name="confirmation" type="password" autocomplete="new-password" required minlength="12" maxlength="256"></label>
+      <label>Time zone<input name="timezone" autocomplete="off" spellcheck="false" required maxlength="64" dir="ltr"></label>
+      <p id="register-status" class="field-hint form-error" role="status" hidden></p>
+      <button class="primary-button" type="submit">Create account</button>
+    </form>
+    <button id="show-sign-in" type="button" class="text-button">Back to sign in</button>
+  </section>
   <main>
     <div class="page">
       <header class="page-header">
@@ -122,35 +146,32 @@
         </section>
       </section>
       <section id="chat" class="panel chat-panel" aria-label="Chat" hidden>
-        <header class="chat-header"><h2>Conversation</h2><button id="new-chat" class="text-button" type="button" disabled>New chat</button></header>
+        <header class="chat-header"><select id="chat-threads" aria-label="Conversation"></select><button id="new-chat" class="text-button" type="button" disabled>New chat</button></header>
         <div id="chat-messages" class="chat-messages" role="log" aria-label="Chat messages">
           <p id="chat-empty">Ask about a meal or attach a food photo to get started.</p>
         </div>
         <form id="chat-form" class="meal-fields chat-form" method="dialog">
           <div id="chat-attachment" class="chat-attachment" hidden>
-            <img id="chat-preview" alt="Selected meal photo">
-            <div class="chat-photo-actions">
-              <button id="chat-save-draft" type="button" class="text-button">Save photo to Meals</button>
-              <button id="chat-remove-photo" type="button" class="text-button">Remove photo</button>
-            </div>
+            <ul id="chat-previews" class="agent-previews" aria-label="Selected meal photos"></ul>
+            <button id="chat-save-draft" type="button" class="text-button">Save photo to Meals</button>
           </div>
           <label>Message<textarea id="chat-message" rows="2" maxlength="2000" dir="auto" placeholder="Ask about your meal…"></textarea></label>
           <div class="chat-controls">
             <div class="photo-actions">
-              <label class="photo-control">Attach photo<input id="chat-photo" type="file" accept="image/*"></label>
+              <label class="photo-control">Attach photos<input id="chat-photo" type="file" accept="image/*" multiple></label>
               <label class="photo-control camera">Take photo<input id="chat-camera" type="file" accept="image/*" capture="environment"></label>
             </div>
             <button id="chat-send" class="primary-button" type="submit" disabled>Send</button>
           </div>
           <p id="chat-status" class="field-hint" role="status"></p>
-          <p class="field-hint">Sending shares your message, recent chat text, and a resized copy of the attached photo with OpenAI. Your saved meals, profile, and glucose history stay in SweetBot.</p>
+          <p class="field-hint">Sending shares your message, recent chat text, and resized copies of up to 5 attached photos with OpenAI. Your saved meals, profile, and glucose history stay in SweetBot.</p>
         </form>
       </section>
       <section id="profile" aria-label="My profile" hidden>
         <form id="profile-form" class="profile-layout" method="dialog">
           <section class="panel agent-panel">
             <h2>Personal details</h2>
-            <p>Optional details saved in this browser.</p>
+            <p>Optional details saved to your account.</p>
             <div class="meal-fields agent-form profile-fields">
               <label>Age (years)<input name="age" type="number" min="0" max="130" step="1" inputmode="numeric"></label>
               <label>Height (cm)<input name="height" type="number" min="1" max="300" step="any" inputmode="decimal"></label>

@@ -2,7 +2,6 @@
 
 const DAY = 86400000;
 const MINUTE = 60000;
-const STORAGE_BLOCKED = "Reload the other open SweetBot tabs to use the local library.";
 const $ = (id) => document.getElementById(id);
 const icons = {
   activity: '<path d="M2 12h4l3-7 4 14 3-7h6"/>',
@@ -89,7 +88,6 @@ function makeDemo() {
 
 const demo = makeDemo();
 const state = { reports: [], meals: [], range: 7, end: stamp(demo.end), view: "", graph: null, cursor: -1, chartWidth: 0 };
-const photoUrls = [];
 const nutritionKeys = ["carbs", "protein", "fat"];
 let mealDraft;
 let previewUrl;
@@ -103,46 +101,17 @@ const earliestStart = () => Math.min(...visibleReports().map((report) => stamp(r
 const reportOrder = (a, b) => b.end.localeCompare(a.end) ||
   (b.generated || "").localeCompare(a.generated || "") || b.importedAt - a.importedAt;
 
-function openLibrary() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open("sweetbot", 3);
-    request.onupgradeneeded = (event) => {
-      if (event.oldVersion < 1) request.result.createObjectStore("reports", { keyPath: "id" });
-      if (event.oldVersion < 2) request.result.createObjectStore("meals", { keyPath: "id" });
-      if (event.oldVersion < 3) request.result.createObjectStore("profile", { keyPath: "id" });
-    };
-    request.onsuccess = () => {
-      request.result.onversionchange = () => request.result.close();
-      resolve(request.result);
-    };
-    request.onblocked = () => reject(new Error(STORAGE_BLOCKED));
-    request.onerror = () => reject(request.error);
+function library(operation, value, store = "reports") {
+  const path = "/api/" + store;
+  if (operation === "getAll") return apiRequest(path);
+  if (operation === "delete") return apiRequest(path + "/" + value, { method: "DELETE" });
+  return apiRequest(path, { method: "POST", data: value });
+}
+
+function uploadReport(file, name) {
+  return apiRequest("/api/import", {
+    method: "POST", headers: { "Content-Type": "application/pdf", "X-SweetBot-Filename": encodeURIComponent(name) }, body: file,
   });
-}
-
-async function library(operation, value, store = "reports") {
-  const database = await openLibrary();
-  try {
-    return await new Promise((resolve, reject) => {
-      const transaction = database.transaction(store, operation === "getAll" ? "readonly" : "readwrite");
-      const request = operation === "getAll" ? transaction.objectStore(store).getAll()
-        : transaction.objectStore(store)[operation](value);
-      transaction.oncomplete = () => resolve(request.result);
-      transaction.onabort = transaction.onerror = () => reject(transaction.error);
-    });
-  } finally {
-    database.close();
-  }
-}
-
-async function storedAttachment(blob, type = blob.type) {
-  return { bytes: await blob.arrayBuffer(), type };
-}
-
-function attachmentBlob(attachment) {
-  // Keep reading files saved by earlier versions. Use bytes for new records to avoid WebKit file-backed storage failures.
-  if (!attachment || attachment instanceof Blob) return attachment;
-  return new Blob([attachment.bytes], { type: attachment.type });
 }
 
 function notice(message, error = false, values) {
@@ -164,24 +133,12 @@ async function importPdf(file) {
   button.disabled = true;
   notice("Reading {file}…", false, { file: file.name });
   try {
-    const response = await fetch("/api/import", {
-      method: "POST", headers: { "Content-Type": "application/pdf" }, body: file,
-    });
-    const report = await response.json();
-    if (!response.ok) throw new Error(report.error || "The PDF could not be imported.");
+    const report = await uploadReport(file, file.name);
     const saved = state.reports.find((entry) => entry.id === report.id);
     if (saved) {
       viewReport(saved);
       notice("This PDF is already in your report library.");
       return;
-    }
-    report.name = file.name;
-    report.importedAt = Date.now();
-    try {
-      report.original = await storedAttachment(file, "application/pdf");
-      await library("put", report);
-    } catch {
-      throw new Error("Browser storage is unavailable. SweetBot couldn’t save the report.");
     }
     state.reports.push(report);
     viewReport(report);
@@ -412,9 +369,7 @@ function renderOverview() {
 }
 
 function openOriginal(report) {
-  const url = URL.createObjectURL(attachmentBlob(report.original));
-  window.open(url, "_blank", "noopener");
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  window.open(report.original, "_blank", "noopener");
 }
 
 function renderReports() {
@@ -686,12 +641,13 @@ new ResizeObserver(() => {
   renderMealMarkers();
 }).observe($("plot"));
 
-Promise.all([library("getAll"), library("getAll", undefined, "meals")]).then(([reports, meals]) => {
-  state.reports = reports;
-  state.meals = meals;
+async function refreshLibrary() {
+  [state.reports, state.meals] = await Promise.all([library("getAll"), library("getAll", undefined, "meals")]);
   state.end = latestEnd();
   render();
-}).catch((error) => notice(error.message === STORAGE_BLOCKED ? STORAGE_BLOCKED : "The local library could not be opened.", true));
+}
+
+appSession.then((user) => user && refreshLibrary()).catch((error) => notice(error.message, true));
 
 function localMinute() {
   const now = new Date();
@@ -754,7 +710,7 @@ function showMarkerPhoto(button, meal) {
   const preview = $("marker-preview");
   const photo = $("marker-photo");
   previewedMarker = button;
-  markerPhotoUrl = URL.createObjectURL(attachmentBlob(meal.photo));
+  markerPhotoUrl = meal.photo;
   photo.src = markerPhotoUrl;
   $("marker-name").textContent = meal.name;
   preview.hidden = false;
@@ -768,13 +724,11 @@ function hideMarkerPhoto(button) {
   if (!previewedMarker || (button && button !== previewedMarker)) return;
   $("marker-preview").hidden = true;
   $("marker-photo").removeAttribute("src");
-  URL.revokeObjectURL(markerPhotoUrl);
   markerPhotoUrl = null;
   previewedMarker = null;
 }
 
 function renderMeals() {
-  for (const url of photoUrls.splice(0)) URL.revokeObjectURL(url);
   const ordered = [...state.meals].sort((a, b) => b.at.localeCompare(a.at) || b.updatedAt - a.updatedAt);
   $("meals-list").replaceChildren();
   let currentDate;
@@ -789,10 +743,9 @@ function renderMeals() {
     card.tabIndex = -1;
     if (meal.photo) {
       const photo = make("img", "meal-thumb");
-      photo.src = URL.createObjectURL(attachmentBlob(meal.photo));
+      photo.src = meal.photo;
       photo.alt = meal.name;
       photo.loading = "lazy";
-      photoUrls.push(photo.src);
       card.append(photo);
     }
     const content = make("div", "meal-content");
@@ -853,8 +806,8 @@ async function removeMeal(meal) {
 }
 
 function renderPhoto() {
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = mealDraft.photo ? URL.createObjectURL(mealDraft.photo) : null;
+  if (previewUrl?.startsWith("blob:")) URL.revokeObjectURL(previewUrl);
+  previewUrl = typeof mealDraft.photo === "string" ? mealDraft.photo : mealDraft.photo ? URL.createObjectURL(mealDraft.photo) : null;
   $("meal-preview").hidden = !previewUrl;
   $("remove-photo").hidden = !previewUrl;
   if (previewUrl) $("meal-preview").src = previewUrl;
@@ -869,7 +822,7 @@ function openMealEditor(meal, suggested) {
   form.reset();
   const entry = meal ?? suggested;
   const at = entry?.at ?? localMinute();
-  mealDraft = { id: meal?.id, photo: attachmentBlob(entry?.photo) ?? null, capturedAt: entry?.capturedAt ?? null, initialAt: at, atEdited: false };
+  mealDraft = { id: meal?.id, photo: entry?.photo ?? null, capturedAt: entry?.capturedAt ?? null, initialAt: at, atEdited: false };
   for (const key of ["name", "at", "ingredients", ...nutritionKeys]) form.elements[key].value = key === "at" ? at : entry?.[key] ?? "";
   setLocalized($("meal-editor-title"), meal ? "Edit meal" : "Add meal");
   $("meal-form-error").hidden = true;
@@ -981,16 +934,25 @@ async function saveMeal(event) {
     showMealFormError("Enter a meal name and a valid meal time.");
     return;
   }
-  const meal = {
-    id: draft.id || crypto.randomUUID(), name, at, ingredients: form.elements.ingredients.value.trim(),
-    photo: null, capturedAt: draft.capturedAt, updatedAt: Date.now(),
+  let meal = {
+    id: draft.id, name, at, ingredients: form.elements.ingredients.value.trim(),
+    capturedAt: draft.capturedAt,
   };
   for (const key of nutritionKeys) meal[key] = form.elements[key].value === "" ? null : Number(form.elements[key].value);
   draft.saving = true;
   $("save-meal").disabled = $("close-meal").disabled = true;
   try {
-    if (draft.photo) meal.photo = await storedAttachment(draft.photo);
-    await library("put", meal, "meals");
+    if (draft.photo instanceof Blob) {
+      const prepared = await prepareMealPhotos([draft.photo]);
+      try {
+        meal.photo = await encodeMealPhoto(prepared[0].upload);
+      } finally {
+        URL.revokeObjectURL(prepared[0].url);
+      }
+    } else if (!draft.photo) {
+      meal.photo = null;
+    }
+    meal = await library("put", meal, "meals");
     state.meals = state.meals.filter(({ id }) => id !== meal.id).concat(meal);
     state.end = Math.min(latestEnd(), Math.max(earliestStart(), state.end));
     $("meal-editor").close();
@@ -998,7 +960,7 @@ async function saveMeal(event) {
     renderMeals();
     notice(draft.id ? "Meal updated." : "Meal saved.");
   } catch {
-    showMealFormError("SweetBot couldn’t save the meal in this browser. Try a smaller photo or check browser storage.");
+    showMealFormError("SweetBot couldn’t save the meal. Check your connection and try again.");
   } finally {
     draft.saving = false;
     $("save-meal").disabled = $("close-meal").disabled = false;
@@ -1010,7 +972,7 @@ $("close-meal").onclick = () => $("meal-editor").close();
 $("meal-editor").oncancel = (event) => { if (mealDraft?.saving) event.preventDefault(); };
 $("meal-editor").onclose = () => {
   mealDraft = null;
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  if (previewUrl?.startsWith("blob:")) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
   $("meal-preview").removeAttribute("src");
   $("save-meal").disabled = false;
@@ -1036,7 +998,7 @@ const retryProfileButton = $("retry-profile");
 async function loadProfile() {
   saveProfileButton.disabled = true;
   retryProfileButton.hidden = true;
-  setLocalized(profileStatus, "Opening browser storage…");
+  setLocalized(profileStatus, "Loading your profile…");
   try {
     const [saved] = await library("getAll", undefined, "profile");
     for (const input of profileFields) {
@@ -1045,8 +1007,7 @@ async function loadProfile() {
     setLocalized(profileStatus, "");
     saveProfileButton.disabled = false;
   } catch (error) {
-    setLocalized(profileStatus, error.message === STORAGE_BLOCKED
-      ? STORAGE_BLOCKED : "SweetBot couldn’t open your local profile.");
+    setLocalized(profileStatus, error.message || "SweetBot couldn’t load your profile.");
     retryProfileButton.hidden = false;
   }
 }
@@ -1067,15 +1028,14 @@ profileForm.addEventListener("submit", async (event) => {
   setLocalized(profileStatus, "Saving profile…");
   try {
     await library("put", profile, "profile");
-    setLocalized(profileStatus, "Profile saved on this device.");
+    setLocalized(profileStatus, "Profile saved to your account.");
   } catch (error) {
-    setLocalized(profileStatus, error.message === STORAGE_BLOCKED
-      ? STORAGE_BLOCKED : "SweetBot couldn’t save this profile. Your entries are still here.");
+    setLocalized(profileStatus, error.message || "SweetBot couldn’t save this profile. Your entries are still here.");
   } finally {
     saveProfileButton.disabled = false;
   }
 });
 
 retryProfileButton.onclick = loadProfile;
-loadProfile();
+appSession.then((user) => user && loadProfile());
 document.addEventListener("sweetbot-language-change", showView);

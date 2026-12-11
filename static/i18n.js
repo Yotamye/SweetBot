@@ -1,6 +1,38 @@
 "use strict";
 
 const hebrew = {
+  "Create an account": "יצירת חשבון",
+  "Create a SweetBot account": "יצירת חשבון SweetBot",
+  "Username": "שם משתמש",
+  "Use at least 12 characters.": "יש להזין לפחות 12 תווים.",
+  "Confirm password": "אימות סיסמה",
+  "Time zone": "אזור זמן",
+  "Create account": "יצירת חשבון",
+  "Back to sign in": "חזרה למסך הכניסה",
+  "The passwords do not match.": "הסיסמאות אינן תואמות.",
+  "Enter a valid account name.": "יש להזין שם משתמש תקין.",
+  "Enter a valid time zone.": "יש להזין אזור זמן תקין.",
+  "Choose a password between 12 and 256 characters.": "יש לבחור סיסמה באורך 12 עד 256 תווים.",
+  "That username is already taken.": "שם המשתמש הזה כבר תפוס.",
+  "Choose English or Hebrew.": "יש לבחור אנגלית או עברית.",
+  "Please wait and try signing in again.": "יש להמתין מעט ולנסות שוב.",
+
+  "Sign in to SweetBot": "כניסה ל־SweetBot",
+  "Sign in to SweetBot.": "יש להיכנס ל־SweetBot.",
+  "Account": "חשבון",
+  "Password": "סיסמה",
+  "Sign in": "כניסה",
+  "Sign out": "יציאה",
+  "Invalid account name or password.": "שם החשבון או הסיסמה שגויים.",
+  "Configure SweetBot server storage before signing in.": "יש להגדיר אחסון בשרת SweetBot לפני הכניסה.",
+  "SweetBot server storage is unavailable.": "האחסון בשרת SweetBot אינו זמין.",
+  "Optional details saved to your account.": "פרטים אופציונליים שנשמרים בחשבון שלך.",
+  "Profile saved to your account.": "הפרופיל נשמר בחשבונך.",
+  "Loading your profile…": "הפרופיל בטעינה…",
+  "SweetBot couldn’t load your profile.": "לא ניתן לטעון את הפרופיל.",
+  "No readable Daily Review glucose readings were found.": "לא נמצאו מדידות סוכר שניתן לקרוא בסקירה היומית.",
+  "Untitled conversation": "שיחה ללא כותרת",
+
   "SweetBot overview": "סקירת SweetBot",
   "Workspace": "סביבת עבודה",
   "Overview": "סקירה",
@@ -254,14 +286,16 @@ const hebrew = {
   "Save photo to Meals": "שמירת התמונה בארוחות",
   "Message": "הודעה",
   "Ask about your meal…": "אפשר לשאול על הארוחה…",
-  "Attach photo": "צירוף תמונה",
+  "Attach photos": "צירוף תמונות",
+  "Save first photo to Meals": "שמירת התמונה הראשונה בארוחות",
+  "You can attach up to 5 photos per message.": "אפשר לצרף עד 5 תמונות לכל הודעה.",
   "Send": "שליחה",
-  "Sending shares your message, recent chat text, and a resized copy of the attached photo with OpenAI. Your saved meals, profile, and glucose history stay in SweetBot.": "בשליחה מועברים ל־OpenAI ההודעה, הודעות אחרונות מהשיחה ועותק מוקטן של התמונה המצורפת. הארוחות השמורות, הפרופיל והיסטוריית הסוכר נשארים ב־SweetBot.",
+  "Sending shares your message, recent chat text, and resized copies of up to 5 attached photos with OpenAI. Your saved meals, profile, and glucose history stay in SweetBot.": "בשליחה מועברים ל־OpenAI ההודעה, הודעות אחרונות מהשיחה ועותקים מוקטנים של עד 5 תמונות מצורפות. הארוחות השמורות, הפרופיל והיסטוריית הסוכר נשארים ב־SweetBot.",
   "You": "אני",
   "Waiting for SweetBot…": "ממתינים לתשובה מ־SweetBot…",
   "The chat service couldn’t respond. Check the SweetBot server.": "שירות הצ׳אט לא הגיב. אפשר לבדוק את שרת SweetBot.",
   "The browser stopped waiting for the chat reply.": "הדפדפן הפסיק להמתין לתשובה בצ׳אט.",
-  "Choose a photo or write a message that SweetBot can send.": "יש לבחור תמונה או לכתוב הודעה שניתן לשלוח.",
+  "Write a message or attach up to 5 photos under 4 MB each.": "יש לכתוב הודעה או לצרף עד 5 תמונות בגודל של עד 4 מגה־בייט כל אחת.",
   "Start a new chat and clear this conversation?": "להתחיל שיחה חדשה ולנקות את השיחה הנוכחית?",
 };
 
@@ -318,19 +352,9 @@ function applyLanguage(language) {
   for (const [node, [message, values]] of localizedNodes) setLocalized(node, message, values);
 }
 
-let preferredLanguage = "en";
-try {
-  preferredLanguage = localStorage.getItem("sweetbot-language") || "en";
-} catch {
-  // Switching still works for the current page if browser storage is unavailable.
-}
-applyLanguage(preferredLanguage);
+applyLanguage("en");
 languagePicker.addEventListener("change", () => {
-  try {
-    localStorage.setItem("sweetbot-language", languagePicker.value);
-  } catch {
-    // The selected language still applies until the page is closed.
-  }
   applyLanguage(languagePicker.value);
   document.dispatchEvent(new Event("sweetbot-language-change"));
+  document.dispatchEvent(new Event("sweetbot-language-picked"));
 });

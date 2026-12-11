@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!docker-entrypoint.sh
+!requirements.txt
+!requirements-db.txt
+!server.py
+!database.py
+!persistence.py
+!carelink.py
+!meal_agent.py
+!static/
+!static/**
+!migrations/
+!migrations/*.sql

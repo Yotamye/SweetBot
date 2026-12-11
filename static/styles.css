@@ -258,13 +258,20 @@ dialog::backdrop { background: #13221ccc; }
 .chat-photo { display: block; max-width: min(224px, 100%); max-height: 200px; object-fit: contain; border-radius: 8px; }
 .chat-form { border-block-start: 1px solid var(--border); }
 .chat-form textarea { display: block; }
-.chat-controls, .chat-photo-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.chat-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .chat-controls .photo-actions { margin: 0; }
-.chat-attachment { display: flex; gap: 10px; align-items: center; }
-.chat-attachment img { width: 64px; height: 64px; object-fit: cover; border-radius: 7px; }
+.chat-photo-grid { display: flex; flex-wrap: wrap; gap: 8px; align-items: start; }
+.chat-photo-grid img { max-width: min(140px, 100%); max-height: 140px; }
 .chat-form .field-hint { margin: 0; }
 #chat-status:empty { display: none; }
 @media (max-width: 740px) {
   .chat-messages { min-height: 185px; padding-inline: 12px; }
   .chat-header, .chat-form { padding-inline: 12px; }
+}
+
+.sign-in-panel { max-width: 420px; margin: 36px auto; width: min(100% - 32px, 420px); }
+#sign-out { color: inherit; }
+#chat-threads { max-width: 65%; }
+@media (max-width: 740px) {
+  .privacy:has(#sign-out:not([hidden])) { display: flex; margin: 0; padding: 0; border: 0; }
 }

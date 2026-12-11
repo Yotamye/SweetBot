@@ -1,6 +1,6 @@
 "use strict";
 
-const MAX_AGENT_PHOTOS = 5;
+const MAX_MEAL_PHOTOS = 5;
 const agent = { photos: [], preparing: false, configured: false, request: null };
 
 function setAgentStatus(message, error = false, values) {
@@ -69,6 +69,21 @@ async function prepareAgentPhoto(file, url) {
   return { upload: await stripJpegMetadata(jpeg), capturedAt: await photoCaptureTime(file) };
 }
 
+async function prepareMealPhotos(files) {
+  const photos = [];
+  try {
+    for (const file of files) {
+      const photo = { file, url: URL.createObjectURL(file) };
+      photos.push(photo);
+      Object.assign(photo, await prepareAgentPhoto(file, photo.url));
+    }
+    return photos;
+  } catch (error) {
+    for (const photo of photos) URL.revokeObjectURL(photo.url);
+    throw error;
+  }
+}
+
 function encodeMealPhoto(upload) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -117,7 +132,7 @@ async function selectAgentPhotos(input) {
   const files = [...input.files];
   input.value = "";
   if (!files.length || agent.preparing) return;
-  if (agent.photos.length + files.length > MAX_AGENT_PHOTOS) {
+  if (agent.photos.length + files.length > MAX_MEAL_PHOTOS) {
     setAgentStatus("You can add up to 5 photos per meal.", true);
     return;
   }
@@ -127,18 +142,11 @@ async function selectAgentPhotos(input) {
   renderAgentPhotos();
   updateAgentAvailability();
   agentLog("Preparing photos in the browser.");
-  const added = [];
   let failure;
   try {
-    for (const file of files) {
-      const photo = { file, url: URL.createObjectURL(file) };
-      added.push(photo);
-      Object.assign(photo, await prepareAgentPhoto(file, photo.url));
-    }
-    agent.photos.push(...added);
+    agent.photos.push(...await prepareMealPhotos(files));
     agentLog("Photos ready. Image metadata removed from the upload copies.");
   } catch (error) {
-    for (const photo of added) URL.revokeObjectURL(photo.url);
     failure = error;
     agentLog("Photo preparation failed.");
   } finally {
@@ -336,4 +344,4 @@ document.addEventListener("sweetbot-language-change", () => {
   for (const caption of document.querySelectorAll("[data-food-label]")) caption.textContent = t(caption.dataset.foodLabel);
   if (!$("agent-results").hidden) renderEstimateTotals();
 });
-checkAgentStatus();
+appSession.then((user) => user && checkAgentStatus());
