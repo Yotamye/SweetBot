@@ -22,20 +22,9 @@ Open [SweetBot](http://127.0.0.1:8765) and choose **Import PDF**. The app starts
 
 Use **Language** in the sidebar to switch between English and Hebrew. SweetBot saves the choice on your account and uses it for new meal photo estimates. Your saved entries and original PDFs keep their original text.
 
-## Open SweetBot on an iPhone
+## Open SweetBot on another device
 
-Use Tailscale Serve to give the Mac-hosted app a private HTTPS address. Install and sign in to Tailscale on the [Mac](https://tailscale.com/docs/install/mac) and [iPhone](https://tailscale.com/docs/install/ios). The iPhone's account must have access to the Mac under your Tailscale network's rules.
-
-1. On the Mac, run `tailscale serve --bg 8765` and follow the HTTPS setup prompt if it appears. Copy the HTTPS address it prints. If the command is unavailable with the Mac App Store version, run `/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8765`. [Tailscale CLI on Mac](https://tailscale.com/docs/reference/tailscale-cli?tab=macos)
-2. Stop the previous SweetBot instance, then run the command below from the SweetBot folder. Replace the example address with your Serve URL.
-
-   ```sh
-   ./start.command --phone-url 'https://your-mac.your-tailnet.ts.net'
-   ```
-
-3. Open the Serve URL in Safari on the iPhone. If you want to use it from the Home Screen, use **Share → Add to Home Screen**, then open SweetBot from there before importing anything. [Apple’s Safari instructions](https://support.apple.com/en-us/guide/iphone/iph42ab2f3a7/ios)
-
-Keep the Mac awake and SweetBot running. The private URL accepts signed-in users permitted by your Tailscale network. Add `--phone-user 'you@example.com'` if you want SweetBot to allow a single Tailscale login. Sign in with the same SweetBot account on each device to access the same data. [WebKit storage behavior](https://webkit.org/blog/14787/webkit-features-in-safari-17-2/#web-apps)
+Use the same public HTTPS address in a desktop or mobile browser. Anyone who can reach the address can create an account. Sign in with the same account on each device to see your data. On an iPhone, you can also use **Share → Add to Home Screen**.
 
 ## Meal history
 
@@ -93,23 +82,37 @@ Open SweetBot and select **Create an account**. Choose a username and password a
 From the SweetBot folder, build an ARM64 image for an Oracle Ampere VM. On the Mac with Podman, use `/opt/podman/bin/podman` in place of `docker`.
 
 ```sh
-docker build --platform linux/arm64 -t ghcr.io/yotamye/sweetbot:0.1.0 .
+docker build --platform linux/arm64 -t ghcr.io/yotamye/sweetbot:0.1.1 .
 docker login ghcr.io -u Yotamye
-docker push ghcr.io/yotamye/sweetbot:0.1.0
+docker push ghcr.io/yotamye/sweetbot:0.1.1
 ```
 
 At the registry password prompt, enter a GitHub personal access token **(classic)** with `write:packages`. For later releases, use a new version tag. To pull a private image on the VM, log in there with a token that has `read:packages`.
 
-Create a private `.env.deploy` on the VM with `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, and `MYSQL_PASSWORD`. Use a MySQL address reachable from the container. For a remote database with TLS, mount the database CA certificate read-only and set `MYSQL_SSL_CA` to its path inside the container. Set `OPENAI_API_KEY` if you want meal analysis and chat. The image build context excludes credentials, PDFs, photos, and database files.
+Create a private `.env.deploy` on the VM with `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, and `MYSQL_PASSWORD`. Use a MySQL address reachable from the container. For a remote database with TLS, mount the database CA certificate read-only and set `MYSQL_SSL_CA` to its path inside the container. Set `OPENAI_API_KEY` if you want meal analysis and chat. Set `SWEETBOT_PUBLIC_URL=https://sweetbot.example.com` to your public HTTPS origin. The image build context excludes credentials, PDFs, photos, and database files.
 
 ```sh
-docker pull ghcr.io/yotamye/sweetbot:0.1.0
+docker pull ghcr.io/yotamye/sweetbot:0.1.1
 docker run -d --name sweetbot --restart unless-stopped \
   --env-file .env.deploy \
   -p 127.0.0.1:8765:8765 \
   -v sweetbot-files:/var/lib/sweetbot \
-  ghcr.io/yotamye/sweetbot:0.1.0
+  ghcr.io/yotamye/sweetbot:0.1.1
 docker logs -f sweetbot
 ```
 
-The container applies the MySQL migrations on startup. The volume keeps uploaded files and server logs across container replacements. Moving the live app to a new host requires a separate MySQL export and a backup of the uploaded files. To use the app from an iPhone, configure Tailscale Serve on the VM and append `--phone-url` followed by that VM's Serve URL after the image name in the run command.
+The container applies the MySQL migrations on startup. The volume keeps uploaded files and server logs across container replacements. Moving the live app to a new host requires a separate MySQL export and a backup of the uploaded files.
+
+## Serve SweetBot over public HTTPS
+
+Point the app's DNS name at the VM and use a reverse proxy to terminate HTTPS. Keep the container's published port on `127.0.0.1` as shown above. Allow incoming traffic to ports 80 and 443 at the VM firewall and cloud firewall. Keep MySQL and the app's backend port off the public network.
+
+For example, configure Caddy on the VM using your actual hostname, matching `SWEETBOT_PUBLIC_URL`:
+
+```caddyfile
+sweetbot.example.com {
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+Caddy preserves the hostname and obtains a certificate once DNS points to the VM and its HTTP and HTTPS ports are reachable. For a non-container deployment, set the same environment variable or run `./start.command --public-url https://sweetbot.example.com`.

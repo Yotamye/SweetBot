@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS schema_migration (
 
 def load_settings(path=".env"):
     allowed = {"MYSQL_HOST", "MYSQL_PORT", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_SSL_CA",
-               "SWEETBOT_FILE_DIRECTORY"}
+               "SWEETBOT_FILE_DIRECTORY", "SWEETBOT_PUBLIC_URL"}
     config = Path(path)
     if config.is_file():
         for line in config.read_text(encoding="utf-8-sig").splitlines():

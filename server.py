@@ -16,6 +16,7 @@ from uuid import uuid4
 from urllib.parse import unquote, urlsplit
 
 from carelink import parse_report
+from database import load_settings
 from meal_agent import AgentError, chat_reply, estimate_photo
 from persistence import RequestError, SESSION_SECONDS, configured_store
 
@@ -42,6 +43,24 @@ LOGIN_SLOT = BoundedSemaphore(2)
 LOGGER = logging.getLogger("sweetbot.meal_agent")
 HTTP_LOGGER = logging.getLogger("sweetbot.http")
 API_ROUTES = {"/api/login", "/api/register", "/api/import", "/api/agent/status", "/api/agent/estimate", "/api/agent/chat"}
+
+
+def public_origin(value):
+    if not value:
+        return None
+    try:
+        url = urlsplit(value)
+        port = url.port
+        if (url.scheme != "https"
+                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", url.hostname or "")
+                or port == 0
+                or url.netloc.lower() != url.hostname + (f":{port}" if port is not None else "")
+                or url.path not in ("", "/")
+                or any(character.isspace() or character in "?#" for character in value)):
+            raise ValueError
+    except ValueError:
+        raise ValueError("Set the public URL to an HTTPS origin such as https://sweetbot.example.com.") from None
+    return f"https://{url.hostname}" + (f":{port}" if port not in (None, 443) else "")
 
 
 def load_local_api_key(path=STATIC.parent / ".env"):
@@ -86,20 +105,15 @@ class SweetBotHandler(BaseHTTPRequestHandler):
 
     def request_origin(self):
         host = self.headers.get("Host", "").lower()
+        origin = getattr(self.server, "public_origin", None)
+        # The reverse proxy terminates TLS and preserves Host. The backend stays private.
+        if origin:
+            authority = origin.removeprefix("https://")
+            if host == authority or (":" not in authority and host == authority + ":443"):
+                return origin
         port = self.server.server_port
-        if self.headers.get("Tailscale-Funnel-Request"):
-            return None
-        if self.headers.get("X-Forwarded-Host") is None and host in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+        if host in {f"127.0.0.1:{port}", f"localhost:{port}"}:
             return f"http://{host}"
-        # Serve replaces these headers. The local listener is never exposed directly to the network.
-        phone_host = getattr(self.server, "phone_host", None)
-        phone_user = getattr(self.server, "phone_user", None)
-        login = self.headers.get("Tailscale-User-Login", "").strip().casefold()
-        if (phone_host and host == phone_host
-                and self.headers.get("X-Forwarded-Host", "").lower() == phone_host
-                and self.headers.get("X-Forwarded-Proto") == "https"
-                and login and (phone_user is None or login == phone_user)):
-            return f"https://{host}"
         return None
 
     def session_cookie(self, token, seconds):
@@ -342,22 +356,18 @@ class SweetBotHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    load_settings()
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--port", type=int, default=8765)
     cli.add_argument("--bind", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1",
                      help="Listen on loopback by default, or on container interfaces")
-    cli.add_argument("--phone-url", help="HTTPS URL printed by Tailscale Serve")
-    cli.add_argument("--phone-user", help="Optional single Tailscale login allowed to access the phone URL")
+    cli.add_argument("--public-url", default=os.environ.get("SWEETBOT_PUBLIC_URL"),
+                     help="Public HTTPS origin served by the reverse proxy (or set SWEETBOT_PUBLIC_URL)")
     options = cli.parse_args()
-    phone_host = None
-    if options.phone_url is not None:
-        match = re.fullmatch(r"https://([a-z0-9-]+\.[a-z0-9-]+\.ts\.net)/?", options.phone_url, re.IGNORECASE)
-        if not match:
-            cli.error("--phone-url must be the HTTPS address printed by Tailscale Serve.")
-        phone_host = match[1].lower()
-    phone_user = (options.phone_user or "").strip().casefold() or None
-    if options.phone_user is not None and (phone_host is None or phone_user is None):
-        cli.error("--phone-user requires a non-empty Tailscale login and --phone-url.")
+    try:
+        origin = public_origin(options.public_url)
+    except ValueError as error:
+        cli.error(str(error))
     load_local_api_key()
     log_format = "%(asctime)s %(levelname)s %(name)s %(message)s"
     logging.basicConfig(level=logging.INFO, format=log_format)
@@ -372,8 +382,7 @@ def main():
         disk_log.setFormatter(logging.Formatter(log_format))
         logging.getLogger().addHandler(disk_log)
     with ThreadingHTTPServer((options.bind, options.port), SweetBotHandler) as server:
-        server.phone_host = phone_host
-        server.phone_user = phone_user
+        server.public_origin = origin
         try:
             server.store = configured_store()
         except ValueError:
@@ -381,8 +390,8 @@ def main():
             logging.getLogger("sweetbot").warning("Configure MySQL storage before using SweetBot.")
         print(f"SweetBot is ready at http://127.0.0.1:{server.server_port}", flush=True)
         logging.getLogger("sweetbot").info("SweetBot is listening on port %d.", server.server_port)
-        if phone_host:
-            print(f"Private iPhone URL: https://{phone_host}/", flush=True)
+        if origin:
+            print(f"Public origin configured: {origin}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
