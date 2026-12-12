@@ -84,7 +84,7 @@ class PersistenceTests(unittest.TestCase):
         with self.assertRaises(RequestError):
             self.store.delete(second["id"], "meal", meal["id"])
 
-    def test_report_only_saves_daily_readings_and_checks_pdf_ownership(self):
+    def test_reimport_backfills_weekly_glucose_and_preserves_report_ownership(self):
         _, user = self.sign_in(0)
         _, other = self.sign_in(1)
         common = {"segments": [[[720, 100], [725, 125]]], "events": [[730, "bolus", .5, 1]], "page": 1}
@@ -92,15 +92,24 @@ class PersistenceTests(unittest.TestCase):
         parsed = {"start": "2026-11-25", "end": "2026-11-26", "pages": 1, "days": {
             "2026-11-25": {**common, "source": "daily"}, "2026-11-26": {**common, "source": "weekly"},
         }}
-        report_id = self.store.save_report(user, "test.pdf", data, parsed)
+        original = {**parsed, "days": {"2026-11-25": parsed["days"]["2026-11-25"]}}
+        report_id = self.store.save_report(user, "test.pdf", data, original)
+        self.assertEqual(list(self.store.reports(user, report_id)[0]["days"]), ["2026-11-25"])
+        self.assertEqual(report_id, self.store.save_report(user, "test.pdf", data, parsed))
         self.assertEqual(report_id, self.store.save_report(user, "test.pdf", data, parsed))
         report = self.store.reports(user, report_id)[0]
-        self.assertEqual(list(report["days"]), ["2026-11-25"])
-        self.assertEqual(report["days"]["2026-11-25"]["segments"][0], [[720, 100], [725, 125]])
+        daily, weekly = (report["days"][day] for day in ("2026-11-25", "2026-11-26"))
+        self.assertEqual((daily["source"], weekly["source"]), ("daily", "weekly"))
+        self.assertEqual(daily["segments"], common["segments"])
+        self.assertEqual(weekly["segments"], common["segments"])
+        self.assertEqual(daily["events"], common["events"])
+        self.assertEqual(weekly["events"], [])
         attachment = int(report["original"].rsplit("/", 1)[1])
         self.assertEqual(self.store.file(user["id"], attachment), ("application/pdf", data))
         with self.assertRaises(RequestError):
             self.store.file(other["id"], attachment)
+        self.store.delete(user["id"], "report", report_id)
+        self.assertEqual(self.store.reports(user, report_id), [])
 
     def test_chat_keeps_five_photos_in_order_and_denies_other_accounts(self):
         _, user = self.sign_in(0)

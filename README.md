@@ -53,8 +53,8 @@ Open **Chat** to ask questions about food or attach up to five photos to a messa
 ## Supported data
 
 - The importer was developed against an English MiniMed 780G / Simplera export in US Letter landscape format.
-- Glucose summary estimates use the Daily Review chart readings stored for the selected report.
-- Daily Review supplies estimated chart readings and plotted pump events. Times and glucose values are reconstructed from the chart; missing intervals stay blank. Ambiguous, overlapping event labels are skipped.
+- Glucose summary estimates use the reconstructed chart readings stored for the selected report.
+- Daily Review supplies glucose readings and plotted pump events. Weekly Review supplies glucose for days without a readable Daily Review trace. Missing intervals stay blank, and ambiguous event labels are skipped.
 - Reports lists the source sections and retains the original PDF. Logbook, Meal Summary and Sensor & Meter Overview are visible in the original report.
 - The app reads date and time as printed in the report. Automatic CareLink sync and raw CSV import are future work.
 

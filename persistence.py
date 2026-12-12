@@ -409,7 +409,7 @@ class Store:
                     "original": f'/api/files/{row["attachment_id"]}', "days": {}, "sections": {}, "summaries": [],
                     "unit": "mg/dL", "warnings": [], "pages": row["page_count"],
                 }
-            cur.execute("""SELECT s.id,s.report_id,s.page_number,g.recorded_at,g.glucose_mg_dl
+            cur.execute("""SELECT s.id,s.report_id,s.page_number,s.source,g.recorded_at,g.glucose_mg_dl
                            FROM report r JOIN glucose_segment s ON s.report_id=r.id
                            JOIN glucose_reading g ON g.segment_id=s.id
                            WHERE r.user_id=%s AND (%s::bigint IS NULL OR r.id=%s) ORDER BY s.id,g.recorded_at""",
@@ -419,7 +419,7 @@ class Store:
                 report = reports[row["report_id"]]
                 at = local_time(row["recorded_at"], zone)
                 key = (row["id"], at.date())
-                day = self.report_day(report, at, row["page_number"])
+                day = self.report_day(report, at, row["page_number"], row["source"])
                 if key not in segments:
                     segments[key] = []
                     day["segments"].append(segments[key])
@@ -430,20 +430,52 @@ class Store:
             for row in cur.fetchall():
                 at = local_time(row["occurred_at"], zone)
                 day = self.report_day(reports[row["report_id"]], at, row["page_number"])
+                day["eventPage"] = row["page_number"]
                 day["events"].append([at.hour * 60 + at.minute,
                                       "carb" if row["event_type"] == "carb_entry" else "bolus",
                                       float(row["amount"]), row["entry_count"]])
         for report in reports.values():
             if not any(day["segments"] for day in report["days"].values()):
-                report["warnings"].append("No readable Daily Review glucose readings were found.")
+                report["warnings"].append("No readable glucose readings were found in Daily or Weekly Review.")
         return list(reports.values())
 
     @staticmethod
-    def report_day(report, at, page):
-        pages = report["sections"].setdefault("Daily Review", [])
+    def report_day(report, at, page, source="daily"):
+        section = "Daily Review" if source == "daily" else "Weekly Review"
+        pages = report["sections"].setdefault(section, [])
         if page not in pages:
             pages.append(page)
-        return report["days"].setdefault(at.date().isoformat(), {"segments": [], "events": [], "source": "daily", "page": page})
+        return report["days"].setdefault(at.date().isoformat(), {"segments": [], "events": [], "source": source, "page": page})
+
+    @staticmethod
+    def save_glucose_segments(cur, report, day, midnight, zone):
+        for segment in day["segments"]:
+            points = {}
+            for minute, value in segment:
+                stamp = midnight + timedelta(minutes=minute)
+                try:
+                    points[utc_time(stamp.isoformat(), zone)] = value
+                except ValueError:
+                    continue
+            if not points:
+                continue
+            cur.execute("""INSERT INTO glucose_segment (report_id,page_number,source)
+                           VALUES (%s,%s,%s) RETURNING id""", (report, day["page"], day["source"]))
+            segment_id = cur.fetchone()["id"]
+            cur.executemany("INSERT INTO glucose_reading (segment_id,recorded_at,glucose_mg_dl) VALUES (%s,%s,%s)",
+                            [(segment_id, at, value) for at, value in points.items()])
+
+    @classmethod
+    def add_missing_weekly_glucose(cls, cur, report, zone, days):
+        weekly = {text_day: day for text_day, day in days.items() if day["source"] == "weekly" and day["segments"]}
+        if not weekly:
+            return
+        cur.execute("""SELECT DISTINCT ((g.recorded_at AT TIME ZONE 'UTC') AT TIME ZONE %s)::date AS day
+                       FROM glucose_reading g JOIN glucose_segment s ON s.id = g.segment_id
+                       WHERE s.report_id = %s""", (zone.key, report))
+        present = {row["day"].isoformat() for row in cur.fetchall()}
+        for text_day in sorted(weekly.keys() - present):
+            cls.save_glucose_segments(cur, report, weekly[text_day], datetime.fromisoformat(text_day), zone)
 
     def save_report(self, user, name, data, parsed):
         owner, zone = user["id"], ZoneInfo(user["timezone"])
@@ -451,9 +483,10 @@ class Store:
         with self.upload_transaction() as (cur, created):
             # Serialize this account's imports so a retry never creates a second PDF.
             cur.execute('SELECT id FROM "user" WHERE id=%s FOR UPDATE', (owner,))
-            cur.execute("SELECT id FROM report WHERE user_id=%s AND file_hash=%s", (owner, digest))
+            cur.execute("SELECT id, source_timezone FROM report WHERE user_id=%s AND file_hash=%s FOR UPDATE", (owner, digest))
             row = cur.fetchone()
             if row:
+                self.add_missing_weekly_glucose(cur, row["id"], ZoneInfo(row["source_timezone"]), parsed["days"])
                 return row["id"]
             attachment = self.add_file(cur, created, owner, Upload("application/pdf", data))
             generated = parsed.get("generated")
@@ -463,23 +496,11 @@ class Store:
                          utc_time(generated, zone) if generated else None, zone.key, parsed["pages"]))
             report = cur.fetchone()["id"]
             for text_day, day in parsed["days"].items():
-                if day["source"] != "daily":
+                midnight = datetime.fromisoformat(text_day)
+                self.save_glucose_segments(cur, report, day, midnight, zone)
+                event_page = day["page"] if day["source"] == "daily" else day.get("event_page")
+                if event_page is None:
                     continue
-                midnight = datetime.combine(date.fromisoformat(text_day), datetime.min.time())
-                for segment in day["segments"]:
-                    points = {}
-                    for minute, value in segment:
-                        stamp = midnight + timedelta(minutes=minute)
-                        try:
-                            points[utc_time(stamp.isoformat(), zone)] = value
-                        except ValueError:
-                            continue
-                    if not points:
-                        continue
-                    cur.execute("INSERT INTO glucose_segment (report_id,page_number) VALUES (%s,%s) RETURNING id", (report, day["page"]))
-                    segment_id = cur.fetchone()["id"]
-                    cur.executemany("INSERT INTO glucose_reading (segment_id,recorded_at,glucose_mg_dl) VALUES (%s,%s,%s)",
-                                    [(segment_id, at, value) for at, value in points.items()])
                 for minute, kind, amount, count in day["events"]:
                     stamp = midnight + timedelta(minutes=minute)
                     try:
@@ -488,7 +509,7 @@ class Store:
                         continue
                     cur.execute("""INSERT INTO pump_event (report_id,page_number,occurred_at,event_type,initiated_by,
                                    amount,entry_count) VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-                                (report, day["page"], at, "carb_entry" if kind == "carb" else "bolus",
+                                (report, event_page, at, "carb_entry" if kind == "carb" else "bolus",
                                  "user" if kind == "carb" else "unknown", amount, count))
         return report
 

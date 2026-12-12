@@ -47,59 +47,19 @@ const reportStamp = (value) => stamp(value + "Z");
 const period = (start, end) => start === end ? dateFormat("full", stamp(start)) : `${dateFormat("day", stamp(start))} – ${dateFormat("full", stamp(end))}`;
 const pointTime = (time) => `${dateFormat("day", time)}, ${dateFormat("clock", time)}`;
 
-function makeDemo() {
-  const start = stamp("2026-10-02");
-  const report = {
-    id: "demo", name: "Illustrative report", start: dayKey(start), end: dayKey(start + 29 * DAY),
-    unit: "mg/dL", days: {}, summaries: [], warnings: [],
-    importedAt: 0,
-  };
-  let sum = 0;
-  let inRange = 0;
-  let count = 0;
-  for (let index = 0; index < 30; index++) {
-    const segments = [[], []];
-    const meals = [475, 738, 1110].map((minute, offset) => minute + 20 * Math.sin(index + offset));
-    for (let minute = 0; minute < 1440; minute += 10) {
-      if (minute >= 305 && minute <= 360) continue;
-      const peaks = meals.reduce((total, meal, mealIndex) => total +
-        (34 + 24 * Math.sin(index * .93 + mealIndex) ** 2) * Math.exp(-0.5 * ((minute - meal - 70) / 96) ** 2), 0);
-      const value = Math.round(112 + 8 * Math.sin(index * 1.7) + 13 * Math.sin(minute / 135 + index * .65) +
-        5 * Math.sin(minute / 18 + index) + peaks);
-      sum += value;
-      count++;
-      if (value >= 70 && value <= 180) inRange++;
-      segments[minute < 305 ? 0 : 1].push([minute, value]);
-    }
-    report.days[dayKey(start + index * DAY)] = {
-      source: "demo", segments,
-      events: meals.flatMap((minute, mealIndex) => [
-        [Math.round(minute), "carb", 16 + (index + mealIndex * 11) % 30, 1],
-        [Math.round(minute - 5), "bolus", Number((2.1 + (index + mealIndex) % 7 / 4).toFixed(1)), 1],
-      ]),
-    };
-  }
-  report.summaries.push({
-    start: report.start, end: report.end, average: Math.round(sum / count),
-    inRange: Math.round(inRange / count * 100), wear: Math.round(count / (30 * 144) * 100), insulin: 31.2,
-  });
-  return report;
-}
-
-const demo = makeDemo();
-const state = { reports: [], meals: [], range: 7, end: stamp(demo.end), view: "", graph: null, cursor: -1, chartWidth: 0 };
+const ranges = [...document.querySelectorAll("[data-range]")].map((button) => Number(button.dataset.range));
+const state = { reports: [], meals: [], range: 7, end: null, view: "", graph: null, cursor: -1, chartWidth: 0 };
 const nutritionKeys = ["carbs", "protein", "fat"];
 let mealDraft;
 let previewUrl;
 let markerPhotoUrl;
 let previewedMarker;
-const visibleReports = () => state.reports.length ? state.reports : [demo];
 const mealDay = (meal) => stamp(meal.at.slice(0, 10));
-const mealBounds = () => state.reports.length ? state.meals.map(mealDay) : [];
-const latestEnd = () => Math.max(...visibleReports().map((report) => stamp(report.end)), ...mealBounds());
-const earliestStart = () => Math.min(...visibleReports().map((report) => stamp(report.start)), ...mealBounds());
+const latestEnd = () => Math.max(...state.reports.map((report) => stamp(report.end)), ...state.meals.map(mealDay));
+const earliestStart = () => Math.min(...state.reports.map((report) => stamp(report.start)), ...state.meals.map(mealDay));
 const reportOrder = (a, b) => b.end.localeCompare(a.end) ||
   (b.generated || "").localeCompare(a.generated || "") || b.importedAt - a.importedAt;
+const latestReport = () => [...state.reports].sort((a, b) => b.importedAt - a.importedAt || reportOrder(a, b))[0];
 
 function library(operation, value, store = "reports") {
   const path = "/api/" + store;
@@ -124,10 +84,16 @@ function notice(message, error = false, values) {
   $("notice").classList.toggle("error", error);
 }
 
-function viewReport(report) {
-  state.summaryReportId = report.id;
+function selectReport(report) {
+  state.summaryReportId = report?.id ?? null;
   state.focusMealId = null;
-  state.end = stamp(report.end);
+  state.end = report ? stamp(report.end) : null;
+  const days = report ? (state.end - stamp(report.start)) / DAY + 1 : 7;
+  state.range = ranges.find((range) => range >= days) ?? days;
+}
+
+function viewReport(report) {
+  selectReport(report);
   navigateTo("overview");
 }
 
@@ -140,8 +106,9 @@ async function importPdf(file) {
     const report = await uploadReport(file, file.name);
     const saved = state.reports.find((entry) => entry.id === report.id);
     if (saved) {
-      viewReport(saved);
-      notice("This PDF is already in your report library.");
+      state.reports = state.reports.map((entry) => entry.id === report.id ? report : entry);
+      viewReport(report);
+      notice("Report refreshed.");
       return;
     }
     state.reports.push(report);
@@ -264,12 +231,12 @@ function graphData(reports, start, end) {
   const points = [];
   for (let date = Math.floor(start / DAY) * DAY; date < end; date += DAY) {
     const candidates = reports.map((report) => ({ report, day: report.days[dayKey(date)] })).filter(({ day }) => day);
-    const selected = candidates.sort((a, b) => Number(Boolean(b.day.segments.length)) - Number(Boolean(a.day.segments.length)) ||
-      (b.report.generated || "").localeCompare(a.report.generated || "") ||
+    candidates.sort((a, b) => Number(Boolean(b.day.segments.length)) - Number(Boolean(a.day.segments.length)) ||
       Number(b.day.source === "daily") - Number(a.day.source === "daily") ||
-      b.report.importedAt - a.report.importedAt)[0];
-    if (!selected) continue;
-    const { day, report } = selected;
+      (b.report.generated || "").localeCompare(a.report.generated || "") ||
+      b.report.importedAt - a.report.importedAt);
+    if (!candidates.length) continue;
+    const { day } = candidates[0];
     for (const segment of day.segments) {
       const converted = segment.map(([minute, value]) => ({ time: date + minute * MINUTE, value, page: day.page }))
         .filter((point) => point.time >= start && point.time < end);
@@ -283,9 +250,14 @@ function graphData(reports, start, end) {
       }
       points.push(...converted);
     }
-    for (const [minute, kind, amount, count] of day.events) {
-      const time = date + minute * MINUTE;
-      if (time >= start && time < end) events.push({ time, kind, amount, count, page: day.page, reportId: report.id });
+    const pump = candidates.find((candidate) => candidate.day.events.length);
+    if (pump) {
+      for (const [minute, kind, amount, count] of pump.day.events) {
+        const time = date + minute * MINUTE;
+        if (time >= start && time < end) {
+          events.push({ time, kind, amount, count, page: pump.day.eventPage ?? pump.day.page, reportId: pump.report.id });
+        }
+      }
     }
   }
   events.sort((a, b) => a.time - b.time);
@@ -312,16 +284,16 @@ function createEvent(event) {
 }
 
 function renderOverview() {
-  const reports = [...visibleReports()].sort(reportOrder);
+  const reports = [...state.reports].sort(reportOrder);
   const meal = state.meals.find(({ id }) => id === state.focusMealId);
   const mealTime = meal ? reportStamp(meal.at) : null;
-  const windowEnd = meal ? mealTime + 120 * MINUTE : state.end + DAY;
+  const hasTimeline = Boolean(meal || reports.length);
+  const end = state.end ?? latestEnd();
+  const windowEnd = meal ? mealTime + 120 * MINUTE : end + DAY;
   const windowStart = meal ? mealTime - 30 * MINUTE : Math.max(earliestStart(), windowEnd - state.range * DAY);
   const inWindow = reports.filter((item) => stamp(item.start) < windowEnd && stamp(item.end) + DAY > windowStart);
-  const report = inWindow.find((item) => item.id === state.summaryReportId) || inWindow[0] || reports[0];
-  const summary = glucoseSummary(report);
-  const isDemo = report.id === "demo";
-  const graphReports = meal ? state.reports : reports;
+  const report = inWindow.find((item) => item.id === state.summaryReportId) || inWindow[0];
+  const summary = report ? glucoseSummary(report) : null;
   $("meal-focus").hidden = !meal;
   $("meal-focus").replaceChildren();
   if (meal) {
@@ -333,25 +305,28 @@ function renderOverview() {
     back.onclick = () => { state.focusMealId = null; renderOverview(); };
     $("meal-focus").append(summary, back);
   }
-  $("metrics").hidden = Boolean(meal);
-  $("report-period").parentElement.parentElement.hidden = Boolean(meal);
-  $("context-badge").replaceChildren(make("i"), document.createTextNode(t(isDemo ? "Demo data" : "Imported PDF")));
-  $("report-period").textContent = summary ? reportSummaryLabel(summary) : t("Glucose summary unavailable for this report");
-  createMetrics(report, summary);
+  $("metrics").hidden = Boolean(meal) || !report;
+  $("report-period").parentElement.parentElement.hidden = Boolean(meal) || !report;
+  $("context-badge").replaceChildren(make("i"), document.createTextNode(t(report ? "Imported PDF" : "No reports imported")));
+  $("report-period").textContent = summary ? reportSummaryLabel(summary) : report ? t("Glucose summary unavailable for this report") : "";
+  if (report) createMetrics(report, summary);
+  else $("metrics").replaceChildren();
 
   for (const button of document.querySelectorAll("[data-range]")) {
     button.setAttribute("aria-pressed", String(Number(button.dataset.range) === state.range));
   }
-  $("range-controls").hidden = Boolean(meal);
-  $("previous").hidden = $("next").hidden = Boolean(meal);
+  $("range-controls").hidden = Boolean(meal) || !hasTimeline;
+  $("previous").hidden = $("next").hidden = Boolean(meal) || !hasTimeline;
   $("previous").disabled = windowStart <= earliestStart();
-  $("next").disabled = state.end >= latestEnd();
-  $("chart-dates").textContent = meal ? `${pointTime(windowStart)} – ${pointTime(windowEnd)}` : period(dayKey(windowStart), dayKey(state.end));
-  $("timeline-source").textContent = t(meal && !state.reports.length ? "Import a CareLink PDF covering this meal to view your glucose."
-    : isDemo ? "Illustrative sensor glucose in mg/dL" : "Sensor glucose estimated from PDF charts · mg/dL");
-  $("event-description").textContent = t(isDemo ? "Illustrative carb and bolus entries." : "Pump-entered carbs and boluses. Times are estimated from chart positions.");
-  state.graph = graphData(graphReports, windowStart, windowEnd);
-  state.graph.meals = isDemo && !meal ? [] : state.meals.filter((entry) => {
+  $("next").disabled = end >= latestEnd();
+  $("chart-dates").textContent = !hasTimeline ? "" : meal ? `${pointTime(windowStart)} – ${pointTime(windowEnd)}` : period(dayKey(windowStart), dayKey(end));
+  $("timeline-source").textContent = t(reports.length ? "Sensor glucose estimated from PDF charts · mg/dL"
+    : meal ? "Import a CareLink PDF covering this meal to view your glucose." : "Choose a CareLink PDF to start your own glucose history.");
+  $("event-description").textContent = t("Pump-entered carbs and boluses. Times are estimated from chart positions.");
+  $("event-list").parentElement.hidden = !hasTimeline;
+  $("chart").hidden = $("chart-help").hidden = !hasTimeline;
+  state.graph = hasTimeline ? graphData(reports, windowStart, windowEnd) : { points: [], events: [], meals: [] };
+  state.graph.meals = !hasTimeline ? [] : state.meals.filter((entry) => {
     const time = reportStamp(entry.at);
     return time >= windowStart && time < windowEnd;
   }).sort((a, b) => a.at.localeCompare(b.at));
@@ -360,6 +335,7 @@ function renderOverview() {
   $("timeline-meals").replaceChildren(...state.graph.meals.map((entry) => mealLink(entry, false)));
   $("latest-point").textContent = state.graph.points.length ? t("Latest in view · {time}", { time: pointTime(state.graph.points.at(-1).time) }) : "";
   $("chart-empty").hidden = state.graph.points.length > 0;
+  $("chart-empty").textContent = t(hasTimeline ? "No glucose chart is available for these dates." : "No reports imported");
   $("event-list").replaceChildren(...state.graph.events.slice(-8).reverse().map(createEvent));
   if (!state.graph.events.length) $("event-list").append(make("p", "activity-empty", t("No plotted pump events in this window.")));
   if (state.graph.events.length > 8) {
@@ -423,15 +399,22 @@ function renderReports() {
     const remove = make("button", "text-button remove", t("Remove"));
     remove.onclick = async () => {
       if (!window.confirm(t("Remove this PDF and its imported data from SweetBot?"))) return;
+      remove.disabled = true;
       try {
         await library("delete", report.id);
-        state.reports = state.reports.filter((item) => item.id !== report.id);
-        state.end = Math.min(latestEnd(), Math.max(earliestStart(), state.end));
-        notice("Report removed.");
-        render();
       } catch {
-        notice("The report could not be removed from browser storage.", true);
+        state.reports = await library("getAll").catch(() => state.reports);
+        if (state.reports.some((item) => item.id === report.id)) {
+          remove.disabled = false;
+          notice("SweetBot couldn’t remove the report. Try again.", true);
+          return;
+        }
       }
+      state.reports = state.reports.filter((item) => item.id !== report.id);
+      if (state.summaryReportId === report.id || !state.reports.length) selectReport(latestReport());
+      else state.end = Math.min(latestEnd(), Math.max(earliestStart(), state.end));
+      notice("Report removed.");
+      render();
     };
     actions.append(view, original, remove);
     card.append(actions);
@@ -647,7 +630,7 @@ new ResizeObserver(() => {
 
 async function refreshLibrary() {
   [state.reports, state.meals] = await Promise.all([library("getAll"), library("getAll", undefined, "meals")]);
-  state.end = latestEnd();
+  selectReport(latestReport());
   render();
 }
 

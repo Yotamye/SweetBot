@@ -203,6 +203,7 @@ def parse_report(data):
         "generated": None, "unit": "mg/dL", "warnings": [],
     }
     bounds = []
+    daily_days, weekly_days = {}, {}
     with pdfplumber.open(BytesIO(data)) as document:
         if not 1 <= len(document.pages) <= 90:
             raise ValueError("Choose a CareLink PDF with up to 90 pages.")
@@ -235,15 +236,21 @@ def parse_report(data):
             if section == "Assessment and Progress":
                 result["summaries"].extend(assessment(page, words, dates))
             elif section in {"Daily Review", "Weekly Review"} and result["unit"] == "mg/dL":
-                panels = page_chart(page, words, dates, daily=section == "Daily Review")
-                for day, panel in panels:
-                    existing = result["days"].get(day)
-                    if not existing or panel["source"] == "daily" and (panel["segments"] or not existing["segments"]):
-                        result["days"][day] = panel
+                daily = section == "Daily Review"
+                target = daily_days if daily else weekly_days
+                for day, panel in page_chart(page, words, dates, daily=daily):
+                    if day not in target or (panel["segments"] and not target[day]["segments"]):
+                        target[day] = panel
             page.close()
     if not result["sections"] or not bounds:
         raise ValueError("This PDF layout is unsupported. Choose an English CareLink report exported directly from CareLink.")
     result["start"], result["end"] = min(bounds).isoformat(), max(bounds).isoformat()
+    result["days"] = {day: {**panel, "events": []} for day, panel in weekly_days.items() if panel["segments"]}
+    for day, panel in daily_days.items():
+        if panel["segments"] or day not in result["days"]:
+            result["days"][day] = panel
+        else:
+            result["days"][day].update(events=panel["events"], event_page=panel["page"])
     if result["unit"] != "mg/dL":
         result["days"] = {}
         result["warnings"].append("This version supports chart extraction in mg/dL. Printed statistics retain the report’s units.")
