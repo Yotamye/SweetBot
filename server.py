@@ -70,12 +70,15 @@ def matches_origin(host, origin):
 
 
 def storage_origin():
-    if not os.environ.get("SWEETBOT_S3_BUCKET"):
-        return None
-    endpoint = os.environ.get("SWEETBOT_S3_ENDPOINT")
-    region = os.environ.get("SWEETBOT_S3_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+    if os.environ.get("SWEETBOT_S3_BUCKET"):
+        region = os.environ.get("SWEETBOT_S3_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+        endpoint = os.environ.get("SWEETBOT_S3_ENDPOINT") or (
+            f"https://s3.{region}.amazonaws.com" if region else "https://s3.amazonaws.com"
+        )
+    else:
+        endpoint = os.environ.get("SUPABASE_URL")
     try:
-        return public_origin(endpoint or (f"https://s3.{region}.amazonaws.com" if region else "https://s3.amazonaws.com"))
+        return public_origin(endpoint)
     except ValueError:
         return None
 

@@ -3,12 +3,13 @@ import unittest
 from io import BytesIO
 from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import parse_qs, urlsplit
+from urllib.error import HTTPError
 
 import boto3
 from botocore.config import Config
 
-from persistence import RequestError, S3Files, Upload, configured_store
-from server import MAX_PDF_BYTES, handler
+from persistence import RequestError, S3Files, SupabaseFiles, Upload, configured_store
+from server import MAX_PDF_BYTES, handler, storage_origin
 
 
 class VercelHandlerTests(unittest.TestCase):
@@ -45,8 +46,49 @@ class ObjectStorageTests(unittest.TestCase):
     @patch("persistence.load_settings")
     @patch.dict(os.environ, {"DATABASE_URL": "postgresql://test@localhost/test"}, clear=True)
     def test_vendor_runtime_requires_private_object_storage(self, _settings):
-        with self.assertRaisesRegex(ValueError, "SWEETBOT_S3_BUCKET"):
+        with self.assertRaisesRegex(ValueError, "SUPABASE_URL and SUPABASE_SECRET_KEY"):
             configured_store(require_object_storage=True)
+
+    @patch("persistence.load_settings")
+    @patch.dict(os.environ, {
+        "DATABASE_URL": "postgresql://test@localhost/test",
+        "SUPABASE_URL": "https://project.supabase.co",
+        "SUPABASE_SECRET_KEY": "example",
+    }, clear=True)
+    def test_vercel_uses_the_private_supabase_bucket_from_the_connected_project(self, _settings):
+        store = configured_store(require_object_storage=True)
+        self.assertIsInstance(store.files, SupabaseFiles)
+        self.assertEqual(store.files.bucket, "sweetbot-files")
+        self.assertTrue(store.direct_uploads)
+        self.assertEqual(storage_origin(), "https://project.supabase.co")
+
+    @patch("persistence.uuid4")
+    @patch("persistence.urlopen")
+    def test_supabase_upload_signs_the_account_path_and_keeps_the_secret_on_the_server(self, open_request, make_uuid):
+        upload_id = "a" * 32
+        path = f"/object/upload/sign/sweetbot-files/staged-uploads/42/{upload_id}"
+        make_uuid.return_value.hex = upload_id
+        open_request.return_value = BytesIO(f'{{"url":"{path}?token=signed"}}'.encode())
+        files = SupabaseFiles("https://project.supabase.co", "server-secret", "sweetbot-files")
+        target = files.stage(42, "application/pdf", 6 * 1024**2)
+        request = open_request.call_args.args[0]
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.full_url, "https://project.supabase.co/storage/v1" + path)
+        self.assertEqual(request.get_header("Apikey"), "server-secret")
+        self.assertEqual(target, {
+            "id": upload_id, "url": request.full_url + "?token=signed", "headers": {"Content-Type": "application/pdf"},
+        })
+
+    @patch("persistence.urlopen")
+    def test_supabase_reports_a_missing_owner_specific_object_as_not_found(self, open_request):
+        open_request.side_effect = HTTPError(None, 400, "missing", {}, BytesIO(b'{"statusCode":"404"}'))
+        files = SupabaseFiles("https://project.supabase.co", "server-secret", "sweetbot-files")
+        with self.assertRaises(RequestError) as denied:
+            files.consume(43, "a" * 32, "application/pdf", MAX_PDF_BYTES)
+        self.assertEqual(denied.exception.status, 404)
+        request = open_request.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/staged-uploads/43/" + "a" * 32))
+        open_request.assert_called_once()
 
     def test_s3_adapter_writes_reads_and_deletes_an_object(self):
         client = Mock()

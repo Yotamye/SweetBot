@@ -116,7 +116,9 @@ Caddy preserves the hostname and obtains a certificate once DNS points to the VM
 
 Vercel loads `server.py` using Python 3.12. Set the Supabase transaction-pooler `DATABASE_URL` in Vercel, or connect Supabase through the Vercel Marketplace to use its `POSTGRES_URL`. Run `python -m database` with the hosted connection string before serving traffic. Vercel's generated deployment hostname works with its system environment variables. Set `SWEETBOT_PUBLIC_URL` to the full HTTPS origin when using a custom domain.
 
-Configure a private S3-compatible bucket using these server-side Vercel variables:
+Create a private `sweetbot-files` bucket in the connected project's Supabase Storage dashboard. The Vercel Marketplace integration supplies the server-side `SUPABASE_URL` and `SUPABASE_SECRET_KEY`. Set `SWEETBOT_SUPABASE_BUCKET` if you use a different bucket name. For Supabase Storage outside Vercel, set all three variables in the app environment. Keep the bucket private and the secret key on the server. The browser uploads directly with signed URLs, then sends file IDs to SweetBot for processing. Saved PDFs download with signed URLs after an ownership check.
+
+You can also configure a private S3-compatible bucket using these server-side variables:
 
 ```dotenv
 SWEETBOT_S3_BUCKET=your-private-bucket
@@ -126,4 +128,4 @@ AWS_ACCESS_KEY_ID=your-bucket-access-key
 AWS_SECRET_ACCESS_KEY=your-bucket-secret
 ```
 
-On the bucket, allow the actual app origins to send `PUT` requests with `Content-Type` and `x-amz-meta-sweetbot-owner` headers. Add a one-day expiration rule for the `staged-uploads/` prefix to clean up abandoned uploads. Do not set a lifecycle rule on the entire bucket. The browser uploads PDFs and photo batches directly with short-lived signed URLs, then sends file IDs to SweetBot for processing. Saved PDFs download with a signed URL after an ownership check.
+For S3-compatible buckets, allow the app origins to send `PUT` requests with `Content-Type` and `x-amz-meta-sweetbot-owner` headers. Add a one-day expiration rule for the `staged-uploads/` prefix to clean up abandoned uploads.

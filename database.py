@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS schema_migration (
 
 def load_settings(path=".env"):
     allowed = {"DATABASE_URL", "POSTGRES_URL", "SWEETBOT_FILE_DIRECTORY", "SWEETBOT_PUBLIC_URL", "SWEETBOT_S3_BUCKET",
+               "SWEETBOT_SUPABASE_BUCKET", "SUPABASE_URL", "SUPABASE_SECRET_KEY",
                "SWEETBOT_S3_ENDPOINT", "SWEETBOT_S3_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}
     config = Path(path)
     if config.is_file():

@@ -6,12 +6,16 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from getpass import getpass
 from hashlib import sha256, scrypt
+import json
 import logging
 import os
 from pathlib import Path
 import re
 from secrets import compare_digest, token_bytes, token_urlsafe
 from typing import NamedTuple
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlsplit
+from urllib.request import Request, urlopen
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -151,6 +155,94 @@ class S3Files:
         }, ExpiresIn=60)
 
 
+class SupabaseFiles:
+    def __init__(self, url, secret, bucket):
+        origin = urlsplit(url)
+        if (origin.scheme != "https" or not origin.hostname or origin.username is not None
+                or origin.path not in ("", "/") or origin.query or origin.fragment):
+            raise ValueError("Set SUPABASE_URL to the HTTPS origin of the Supabase project.")
+        self.service = url.rstrip("/") + "/storage/v1"
+        self.secret = secret
+        self.bucket = quote(bucket, safe="")
+
+    def request(self, method, path, data=None, mime=None):
+        request = Request(self.service + path, data=data, method=method)
+        request.add_header("Cache-Control", "no-store")
+        if mime:
+            request.add_header("Content-Type", mime)
+        request.add_unredirected_header("apikey", self.secret)
+        try:
+            return urlopen(request, timeout=30)
+        except HTTPError as error:
+            with error:
+                try:
+                    detail = json.loads(error.read(4096))
+                except ValueError:
+                    detail = {}
+            if error.code == 404 or (isinstance(detail, dict) and str(detail.get("statusCode")) == "404"):
+                raise RequestError(404, "File not found.") from None
+            LOGGER.warning("Supabase Storage returned HTTP %s for %s.", error.code, method)
+        except URLError as error:
+            LOGGER.warning("Could not reach Supabase Storage for %s: %s.", method, type(error.reason).__name__)
+        raise RequestError(503, "SweetBot server storage is unavailable.")
+
+    def object_path(self, key):
+        return f"{self.bucket}/{quote(key, safe='/')}"
+
+    def write(self, key, upload):
+        path = "/object/" + self.object_path(key)
+        with self.request("POST", path, upload.data, upload.mime):
+            pass
+
+    def read(self, key):
+        with self.request("GET", "/object/authenticated/" + self.object_path(key)) as response:
+            return response.read()
+
+    def delete(self, key):
+        data = json.dumps({"prefixes": [key]}).encode()
+        with self.request("DELETE", f"/object/{self.bucket}", data, "application/json"):
+            pass
+
+    def signed_url(self, path, payload, field):
+        with self.request("POST", path, json.dumps(payload).encode(), "application/json") as response:
+            signed = json.load(response)[field]
+        parts = urlsplit(signed)
+        if parts.path != path or parts.scheme or parts.netloc or not parts.query or parts.fragment:
+            raise RequestError(503, "SweetBot server storage is unavailable.")
+        return self.service + signed
+
+    def stage(self, owner, mime, _size):
+        upload_id = uuid4().hex
+        key = f"{UPLOAD_PREFIX}{owner}/{upload_id}"
+        url = self.signed_url("/object/upload/sign/" + self.object_path(key), {}, "url")
+        return {"id": upload_id, "url": url, "headers": {"Content-Type": mime}}
+
+    def consume(self, owner, upload_id, mime, limit):
+        if not isinstance(upload_id, str) or not re.fullmatch(r"[a-f0-9]{32}", upload_id):
+            raise RequestError(400, "Invalid upload reference.")
+        key = f"{UPLOAD_PREFIX}{owner}/{upload_id}"
+        try:
+            response = self.request("GET", "/object/authenticated/" + self.object_path(key))
+        except RequestError as error:
+            if error.status == 404:
+                raise RequestError(404, "Uploaded file was not found. Please upload it again.") from None
+            raise
+        with response:
+            length = response.headers.get("Content-Length", "")
+            if (response.headers.get_content_type() != mime or not length.isdecimal()
+                    or not 0 < int(length) <= limit):
+                raise RequestError(400, "The uploaded file has an invalid type or size.")
+            size = int(length)
+            data = response.read(size + 1)
+            if len(data) != size:
+                raise RequestError(400, "The upload is incomplete. Please upload it again.")
+        self.delete(key)
+        return data
+
+    def download_url(self, key, _mime):
+        return self.signed_url("/object/sign/" + self.object_path(key), {"expiresIn": 60}, "signedURL")
+
+
 class Store:
     def __init__(self, options, root=None, *, files=None):
         self.options = options
@@ -158,7 +250,7 @@ class Store:
 
     @property
     def direct_uploads(self):
-        return isinstance(self.files, S3Files)
+        return isinstance(self.files, (S3Files, SupabaseFiles))
 
     def stage_upload(self, owner, mime, size):
         if not self.direct_uploads:
@@ -553,8 +645,13 @@ def configured_store(*, require_object_storage=False):
                           response_checksum_validation="when_required"),
         )
         return Store(options, files=S3Files(client, bucket))
-    if require_object_storage:
-        raise ValueError("Set SWEETBOT_S3_BUCKET to a private bucket for file storage.")
+    bucket = os.environ.get("SWEETBOT_SUPABASE_BUCKET")
+    if bucket or require_object_storage:
+        url = os.environ.get("SUPABASE_URL")
+        secret = os.environ.get("SUPABASE_SECRET_KEY")
+        if url and secret:
+            return Store(options, files=SupabaseFiles(url, secret, bucket or "sweetbot-files"))
+        raise ValueError("Set SUPABASE_URL and SUPABASE_SECRET_KEY to connect the private Supabase Storage bucket.")
     return Store(options, os.environ.get("SWEETBOT_FILE_DIRECTORY", ".data/files"))
 
 
