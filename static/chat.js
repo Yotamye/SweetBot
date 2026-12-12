@@ -159,11 +159,12 @@ $("chat-form").onsubmit = async (event) => {
   chatInput.value = "";
   renderChat(true);
   setChatStatus("Waiting for SweetBot…");
-  const timeout = setTimeout(() => request.abort(), 55000);
+  let timeout;
   try {
-    const body = { text: message.text, conversation: chat.id };
-    if (message.photos.length) body.images = await Promise.all(message.photos.map(({ upload }) => encodeMealPhoto(upload)));
+    const photos = await photoRequest(message.photos, request.signal);
     if (chat.request !== request) return;
+    const body = { text: message.text, conversation: chat.id, ...photos };
+    timeout = setTimeout(() => request.abort(), 55000);
     const response = await fetch("/api/agent/chat", {
       method: "POST", signal: request.signal,
       headers: { "Content-Type": "application/json", "X-SweetBot-Language": activeLanguage() },

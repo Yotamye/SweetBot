@@ -108,7 +108,11 @@ function library(operation, value, store = "reports") {
   return apiRequest(path, { method: "POST", data: value });
 }
 
-function uploadReport(file, name) {
+async function uploadReport(file, name) {
+  if ((await appSession)?.directUploads) {
+    const uploadId = await uploadDirect(file, "application/pdf");
+    return apiRequest("/api/import", { method: "POST", data: { uploadId, filename: name } });
+  }
   return apiRequest("/api/import", {
     method: "POST", headers: { "Content-Type": "application/pdf", "X-SweetBot-Filename": encodeURIComponent(name) }, body: file,
   });
@@ -945,7 +949,12 @@ async function saveMeal(event) {
     if (draft.photo instanceof Blob) {
       const prepared = await prepareMealPhotos([draft.photo]);
       try {
-        meal.photo = await encodeMealPhoto(prepared[0].upload);
+        const photo = prepared[0].upload;
+        if ((await appSession)?.directUploads) {
+          meal.photoUploadId = await uploadDirect(photo, "image/jpeg");
+        } else {
+          meal.photo = await encodeMealPhoto(photo);
+        }
       } finally {
         URL.revokeObjectURL(prepared[0].url);
       }

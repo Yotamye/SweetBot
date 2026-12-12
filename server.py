@@ -4,6 +4,7 @@ import argparse
 import base64
 import json
 from http.cookies import CookieError, SimpleCookie
+from functools import lru_cache
 import logging
 import os
 import re
@@ -18,7 +19,7 @@ from urllib.parse import unquote, urlsplit
 from carelink import parse_report
 from database import load_settings
 from meal_agent import AgentError, chat_reply, estimate_photo
-from persistence import RequestError, SESSION_SECONDS, configured_store
+from persistence import JPEG, RequestError, SESSION_SECONDS, configured_store
 
 
 STATIC = Path(__file__).with_name("static")
@@ -63,6 +64,22 @@ def public_origin(value):
     return f"https://{url.hostname}" + (f":{port}" if port not in (None, 443) else "")
 
 
+def matches_origin(host, origin):
+    authority = origin.removeprefix("https://")
+    return host == authority or (":" not in authority and host == authority + ":443")
+
+
+def storage_origin():
+    if not os.environ.get("SWEETBOT_S3_BUCKET"):
+        return None
+    endpoint = os.environ.get("SWEETBOT_S3_ENDPOINT")
+    region = os.environ.get("SWEETBOT_S3_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+    try:
+        return public_origin(endpoint or (f"https://s3.{region}.amazonaws.com" if region else "https://s3.amazonaws.com"))
+    except ValueError:
+        return None
+
+
 def load_local_api_key(path=STATIC.parent / ".env"):
     if os.environ.get("OPENAI_API_KEY"):
         return
@@ -96,7 +113,10 @@ class SweetBotHandler(BaseHTTPRequestHandler):
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        upload_origin = storage_origin()
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; img-src 'self' blob: data:; "
+                         "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'"
+                         + (f" {upload_origin}" if upload_origin else ""))
         self.end_headers()
         self.wfile.write(data)
 
@@ -107,14 +127,15 @@ class SweetBotHandler(BaseHTTPRequestHandler):
         host = self.headers.get("Host", "").lower()
         origin = getattr(self.server, "public_origin", None)
         # The reverse proxy terminates TLS and preserves Host. The backend stays private.
-        if origin:
-            authority = origin.removeprefix("https://")
-            if host == authority or (":" not in authority and host == authority + ":443"):
-                return origin
+        if origin and matches_origin(host, origin):
+            return origin
         port = self.server.server_port
         if host in {f"127.0.0.1:{port}", f"localhost:{port}"}:
             return f"http://{host}"
         return None
+
+    def get_store(self):
+        return getattr(self.server, "store", None)
 
     def session_cookie(self, token, seconds):
         secure = "; Secure" if self.request_origin().startswith("https:") else ""
@@ -174,7 +195,7 @@ class SweetBotHandler(BaseHTTPRequestHandler):
             self.send_json(503, {"error": "SweetBot server storage is unavailable."})
 
     def handle_api(self, method, route):
-        store = getattr(self.server, "store", None)
+        store = self.get_store()
         if store is None:
             raise RequestError(503, "Configure SweetBot server storage before signing in.")
         token = self.session_token()
@@ -200,7 +221,16 @@ class SweetBotHandler(BaseHTTPRequestHandler):
         owner = user["id"]
         record = re.fullmatch(r"/api/(reports|meals|files|conversations)/([1-9][0-9]{0,18})", route)
         if (method, route) == ("GET", "/api/session"):
-            self.send_json(200, {"name": user["name"], "language": user["language"], "timezone": user["timezone"]})
+            self.send_json(200, {"name": user["name"], "language": user["language"], "timezone": user["timezone"],
+                                 "directUploads": store.direct_uploads})
+        elif (method, route) == ("POST", "/api/uploads"):
+            upload = self.read_json(1024)
+            mime = upload.get("type")
+            size = upload.get("size")
+            limits = {"application/pdf": MAX_PDF_BYTES, "image/jpeg": MAX_PHOTO_BYTES}
+            if not isinstance(mime, str) or type(size) is not int or not 0 < size <= limits.get(mime, 0):
+                raise RequestError(400, "Choose a PDF under 20 MB or a JPEG photo under 4 MB.")
+            self.send_json(201, store.stage_upload(owner, mime, size))
         elif (method, route) == ("POST", "/api/logout"):
             store.logout(token)
             self.send_json(200, {}, self.session_cookie("", 0))
@@ -209,7 +239,7 @@ class SweetBotHandler(BaseHTTPRequestHandler):
             if language not in ("en", "he"):
                 raise ValueError
             with store.transaction() as cur:
-                cur.execute("UPDATE `user` SET language=%s WHERE id=%s", (language, owner))
+                cur.execute('UPDATE "user" SET language=%s WHERE id=%s', (language, owner))
             self.send_json(200, {})
         elif method == "GET" and route == "/api/agent/status":
             self.send_json(200, {"configured": bool(os.environ.get("OPENAI_API_KEY"))})
@@ -230,8 +260,15 @@ class SweetBotHandler(BaseHTTPRequestHandler):
             store.delete(owner, {"reports": "report", "meals": "meal"}[record[1]], int(record[2]))
             self.send_json(200, {})
         elif method == "GET" and record and record[1] == "files":
-            mime, data = store.file(owner, int(record[2]))
-            self.send_body(200, mime, data)
+            mime, data = store.file(owner, int(record[2]), redirect_pdf=True)
+            if isinstance(data, str):
+                self.send_response(302)
+                self.send_header("Location", data)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_body(200, mime, data)
         elif method == "GET" and (route == "/api/conversations" or record and record[1] == "conversations"):
             self.send_json(200, store.conversations(owner, record[2] if record else None))
         elif (method, route) == ("POST", "/api/conversations"):
@@ -241,19 +278,27 @@ class SweetBotHandler(BaseHTTPRequestHandler):
 
     def import_report(self, store, user):
         size = int(self.headers.get("Content-Length", "0"))
-        if self.headers.get_content_type() != "application/pdf" or not 0 < size <= MAX_PDF_BYTES:
+        content_type = self.headers.get_content_type()
+        if content_type not in ("application/pdf", "application/json") or not 0 < size <= MAX_PDF_BYTES:
             raise RequestError(400, "Choose a PDF under 20 MB.")
         if not IMPORT_SLOT.acquire(blocking=False):
             raise RequestError(409, "Another PDF is being imported. Try again when it finishes.")
         try:
-            data = self.rfile.read(size)
+            if content_type == "application/json":
+                upload = self.read_json(4096)
+                data = store.consume_upload(user["id"], upload.get("uploadId"), "application/pdf", MAX_PDF_BYTES)
+                name = upload.get("filename") or "CareLink.pdf"
+                if not isinstance(name, str):
+                    raise ValueError
+            else:
+                data = self.rfile.read(size)
+                name = unquote(self.headers.get("X-SweetBot-Filename", "")) or "CareLink.pdf"
             if not data.startswith(b"%PDF-"):
                 raise RequestError(422, "This file does not have a PDF header.")
             try:
                 parsed = parse_report(data)
             except Exception:
                 raise RequestError(422, "SweetBot could not read this PDF. Use an unlocked report exported from CareLink.") from None
-            name = unquote(self.headers.get("X-SweetBot-Filename", "")) or "CareLink.pdf"
             report = store.save_report(user, name, data, parsed)
             self.send_json(200, store.reports(user, report)[0])
         finally:
@@ -263,16 +308,30 @@ class SweetBotHandler(BaseHTTPRequestHandler):
         if not isinstance(images, list) or len(images) > MAX_MEAL_PHOTOS:
             raise ValueError
         photos = [base64.b64decode(image, validate=True) for image in images]
-        if not all(0 < len(photo) <= MAX_PHOTO_BYTES for photo in photos):
+        if not all(photo.startswith(JPEG) and len(photo) <= MAX_PHOTO_BYTES for photo in photos):
             raise ValueError
         return photos
 
-    def read_chat(self, data):
+    def request_photos(self, message, owner):
+        if "uploadIds" in message:
+            ids = message["uploadIds"]
+            if ("images" in message or "image" in message or not isinstance(ids, list)
+                    or not 1 <= len(ids) <= MAX_MEAL_PHOTOS
+                    or not all(isinstance(item, str) for item in ids) or len(ids) != len(set(ids))):
+                raise ValueError
+            store = self.get_store()
+            photos = [store.consume_upload(owner, item, "image/jpeg", MAX_PHOTO_BYTES) for item in ids]
+            if not all(photo.startswith(JPEG) for photo in photos):
+                raise ValueError
+            return photos
+        legacy_image = message.get("image")
+        return self.decode_photos(message.get("images", [legacy_image] if legacy_image else []))
+
+    def read_chat(self, data, owner):
         try:
             message = json.loads(data)
             text = message.get("text", "").strip()
-            legacy_image = message.get("image")
-            photos = self.decode_photos(message.get("images", [legacy_image] if legacy_image else []))
+            photos = self.request_photos(message, owner)
             if len(text) > 2000 or not (text or photos):
                 raise ValueError
             conversation = message.get("conversation")
@@ -282,13 +341,13 @@ class SweetBotHandler(BaseHTTPRequestHandler):
         except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
             raise AgentError(400, "Write a message or attach up to 5 photos under 4 MB each.", reason="invalid_chat") from None
 
-    def read_estimate_photos(self, data, content_type):
+    def read_estimate_photos(self, data, content_type, owner):
         try:
             if content_type == "image/jpeg":
                 photos = [data]
             else:
-                photos = self.decode_photos(json.loads(data)["images"])
-            if not photos or not all(0 < len(photo) <= MAX_PHOTO_BYTES for photo in photos):
+                photos = self.request_photos(json.loads(data), owner)
+            if not photos or not all(photo.startswith(JPEG) and len(photo) <= MAX_PHOTO_BYTES for photo in photos):
                 raise ValueError
             return photos
         except (KeyError, TypeError, ValueError, RecursionError):
@@ -318,8 +377,8 @@ class SweetBotHandler(BaseHTTPRequestHandler):
                 LOGGER.info("[%s] Request received in full. Starting provider request.", request_id)
                 language = "he" if self.headers.get("X-SweetBot-Language") == "he" else "en"
                 if chat:
-                    text, photos, conversation = self.read_chat(data)
-                    store = self.server.store
+                    text, photos, conversation = self.read_chat(data, user["id"])
+                    store = self.get_store()
                     owner = user["id"]
                     conversation = conversation or store.new_conversation(owner)
                     previous = store.conversations(owner, conversation)["messages"]
@@ -330,7 +389,7 @@ class SweetBotHandler(BaseHTTPRequestHandler):
                     result = chat_reply(text, history, photos, language=language)
                     store.save_reply(owner, conversation, position, result["reply"])
                 else:
-                    result = estimate_photo(self.read_estimate_photos(data, content_type), language=language)
+                    result = estimate_photo(self.read_estimate_photos(data, content_type, user["id"]), language=language)
             finally:
                 PHOTO_SLOT.release()
         except (AgentError, RequestError) as error:
@@ -353,6 +412,35 @@ class SweetBotHandler(BaseHTTPRequestHandler):
             self.send_json(status, {"requestId": request_id, **result})
         except (BrokenPipeError, ConnectionResetError):
             LOGGER.info("[%s] Browser disconnected before receiving the result.", request_id)
+
+
+@lru_cache(maxsize=1)
+def function_store():
+    try:
+        return configured_store(require_object_storage=True)
+    except ValueError as error:
+        raise RequestError(503, str(error)) from None
+
+
+class handler(SweetBotHandler):
+    """Vercel's Python function entrypoint."""
+
+    def request_origin(self):
+        host = self.headers.get("Host", "").lower()
+        candidates = [os.environ.get("SWEETBOT_PUBLIC_URL")]
+        if deployment := os.environ.get("VERCEL_URL"):
+            candidates.append("https://" + deployment)
+        if os.environ.get("VERCEL_ENV") == "production":
+            if production := os.environ.get("VERCEL_PROJECT_PRODUCTION_URL"):
+                candidates.append("https://" + production)
+        for value in candidates:
+            origin = public_origin(value)
+            if origin and matches_origin(host, origin):
+                return origin
+        return None
+
+    def get_store(self):
+        return function_store()
 
 
 def main():
@@ -387,7 +475,7 @@ def main():
             server.store = configured_store()
         except ValueError:
             server.store = None
-            logging.getLogger("sweetbot").warning("Configure MySQL storage before using SweetBot.")
+            logging.getLogger("sweetbot").warning("Configure PostgreSQL storage before using SweetBot.")
         print(f"SweetBot is ready at http://127.0.0.1:{server.server_port}", flush=True)
         logging.getLogger("sweetbot").info("SweetBot is listening on port %d.", server.server_port)
         if origin:

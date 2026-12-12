@@ -22,11 +22,11 @@ class InputTests(unittest.TestCase):
             utc_time("2026-03-08T02:30", timezone)
 
 
-@unittest.skipUnless(os.getenv("SWEETBOT_TEST_MYSQL") == "1", "requires a disposable MySQL database")
+@unittest.skipUnless(os.getenv("SWEETBOT_TEST_POSTGRES") == "1", "requires a disposable Postgres database")
 class PersistenceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from mysql.connector import connect
+        from psycopg import connect
 
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)

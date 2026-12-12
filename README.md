@@ -14,7 +14,7 @@ If that runtime is unavailable, install Python and set up the project environmen
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt -r requirements-db.txt
+.venv/bin/python -m pip install -r requirements.txt
 ./start.command
 ```
 
@@ -30,7 +30,7 @@ Use the same public HTTPS address in a desktop or mobile browser. Anyone who can
 
 Open **Meals** and select **Add meal**. Enter a meal name and when you ate, then optionally attach a photo, add ingredients and portions, or enter nutrition totals. When a JPEG has an embedded capture time, SweetBot uses it to fill the time on a new meal unless you already edited that field.
 
-SweetBot stores your meal entries in MySQL and keeps the photo files in private server storage. Use **View glucose** on a meal to see the imported glucose chart from 30 minutes before until two hours after you ate. Meals in a selected date range also appear on the imported glucose timeline.
+SweetBot stores your meal entries in PostgreSQL and keeps the photo files in private server storage. Use **View glucose** on a meal to see the imported glucose chart from 30 minutes before until two hours after you ate. Meals in a selected date range also appear on the imported glucose timeline.
 
 ## Meal agent and profile
 
@@ -60,52 +60,47 @@ Open **Chat** to ask questions about food or attach up to five photos to a messa
 
 Press Ctrl+C in the terminal to stop the local server.
 
-## MySQL database setup
+## Supabase database setup
 
-The initial migration creates the tables for accounts, profiles, reports, glucose readings, pump events, meals, photos, and chat. The server uses MySQL for structured data. Files use the private directory `.data/files` by default. Set `SWEETBOT_FILE_DIRECTORY` to an absolute path on your persistent storage. Back up both MySQL and that directory.
-
-Install the database tools in the same Python environment you use for SweetBot. Create an empty MySQL 8.4 database and set `MYSQL_DATABASE`, `MYSQL_USER`, and `MYSQL_PASSWORD` in the shell. The default host and port are `127.0.0.1:3306`. Set `MYSQL_HOST` and `MYSQL_PORT` to override them. For a remote database, set `MYSQL_SSL_CA` to its trusted CA certificate file so the connector verifies the server identity.
+Create a Supabase project and copy its PostgreSQL connection URI from **Connect**. Set `DATABASE_URL` in your private `.env` or deployment environment. On Vercel, use Supabase's **Transaction pooler** connection string with TLS enabled (`sslmode=require`). Keep it in server-side environment variables. For local development, point `DATABASE_URL` to a PostgreSQL 17 instance instead.
 
 ```sh
-python -m pip install -r requirements-db.txt
+python -m pip install -r requirements.txt
 python -m database
 ```
 
-The migration command records each completed SQL file and can be run again. Add changes as new numbered files under `migrations/`. Make each pending file safe to retry after a partial application because MySQL commits DDL statements individually.
+The migration creates a fresh `sweetbot` schema for accounts, reports, meals, and chat. It is separate from Supabase's public API schema. The migration command accepts a new or existing SweetBot PostgreSQL database and records completed scripts. Add future changes as new numbered SQL files in `migrations/`.
 
-Run the unit tests with `python -m unittest discover -s tests -v`. To run the MySQL integration tests too, point the same connection variables at a disposable database and run `SWEETBOT_TEST_MYSQL=1 python -m unittest discover -s tests -v`.
+Run unit tests with `python -m unittest discover -s tests -v`. To run the integration tests too, set `DATABASE_URL` for a disposable PostgreSQL database and run `SWEETBOT_TEST_POSTGRES=1 python -m unittest discover -s tests -v`.
 
-Open SweetBot and select **Create an account**. Choose a username and password and confirm your time zone. A new account starts with an empty library. For terminal setup, run `python -m persistence your-account --timezone Asia/Jerusalem`.
+Open SweetBot and select **Create an account**. For terminal setup, run `python -m persistence your-account --timezone Asia/Jerusalem`.
 
 ## Build and publish a container
 
 From the SweetBot folder, build an ARM64 image for an Oracle Ampere VM. On the Mac with Podman, use `/opt/podman/bin/podman` in place of `docker`.
 
 ```sh
-docker build --platform linux/arm64 -t ghcr.io/yotamye/sweetbot:0.1.1 .
-docker login ghcr.io -u Yotamye
-docker push ghcr.io/yotamye/sweetbot:0.1.1
+docker build --platform linux/arm64 -t ghcr.io/yotamye/sweetbot:postgres-local .
 ```
 
-At the registry password prompt, enter a GitHub personal access token **(classic)** with `write:packages`. For later releases, use a new version tag. To pull a private image on the VM, log in there with a token that has `read:packages`.
+To publish a build, use a new version tag and push it to GHCR with a GitHub personal access token **(classic)** with `write:packages`. The existing 0.1.x images use the former MySQL backend.
 
-Create a private `.env.deploy` on the VM with `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, and `MYSQL_PASSWORD`. Use a MySQL address reachable from the container. For a remote database with TLS, mount the database CA certificate read-only and set `MYSQL_SSL_CA` to its path inside the container. Set `OPENAI_API_KEY` if you want meal analysis and chat. Set `SWEETBOT_PUBLIC_URL=https://sweetbot.example.com` to your public HTTPS origin. The image build context excludes credentials, PDFs, photos, and database files.
+Create a private `.env.deploy` with `DATABASE_URL` and `SWEETBOT_PUBLIC_URL`. Set `OPENAI_API_KEY` to enable the meal analyzer and chat. The build context excludes credentials, PDFs, photos, and database files.
 
 ```sh
-docker pull ghcr.io/yotamye/sweetbot:0.1.1
 docker run -d --name sweetbot --restart unless-stopped \
   --env-file .env.deploy \
   -p 127.0.0.1:8765:8765 \
   -v sweetbot-files:/var/lib/sweetbot \
-  ghcr.io/yotamye/sweetbot:0.1.1
+  ghcr.io/yotamye/sweetbot:postgres-local
 docker logs -f sweetbot
 ```
 
-The container applies the MySQL migrations on startup. The volume keeps uploaded files and server logs across container replacements. Moving the live app to a new host requires a separate MySQL export and a backup of the uploaded files.
+The container applies PostgreSQL migrations on startup. The volume keeps uploaded files and server logs across replacements when using local file storage. Files default to `.data/files` outside Docker. Back up the PostgreSQL database and its corresponding files separately.
 
 ## Serve SweetBot over public HTTPS
 
-Point the app's DNS name at the VM and use a reverse proxy to terminate HTTPS. Keep the container's published port on `127.0.0.1` as shown above. Allow incoming traffic to ports 80 and 443 at the VM firewall and cloud firewall. Keep MySQL and the app's backend port off the public network.
+Point the app's DNS name at the VM and use a reverse proxy to terminate HTTPS. Keep the container's published port on `127.0.0.1` as shown above. Allow incoming traffic to ports 80 and 443 at the VM firewall and cloud firewall. Keep the app's backend port off the public network.
 
 For example, configure Caddy on the VM using your actual hostname, matching `SWEETBOT_PUBLIC_URL`:
 
@@ -116,3 +111,19 @@ sweetbot.example.com {
 ```
 
 Caddy preserves the hostname and obtains a certificate once DNS points to the VM and its HTTP and HTTPS ports are reachable. For a non-container deployment, set the same environment variable or run `./start.command --public-url https://sweetbot.example.com`.
+
+## Vercel Python deployment
+
+Vercel loads `server.py` using Python 3.12. Set the Supabase transaction-pooler `DATABASE_URL` in Vercel, or connect Supabase through the Vercel Marketplace to use its `POSTGRES_URL`. Run `python -m database` with the hosted connection string before serving traffic. Vercel's generated deployment hostname works with its system environment variables. Set `SWEETBOT_PUBLIC_URL` to the full HTTPS origin when using a custom domain.
+
+Configure a private S3-compatible bucket using these server-side Vercel variables:
+
+```dotenv
+SWEETBOT_S3_BUCKET=your-private-bucket
+SWEETBOT_S3_ENDPOINT=https://your-account-id.r2.cloudflarestorage.com
+SWEETBOT_S3_REGION=auto
+AWS_ACCESS_KEY_ID=your-bucket-access-key
+AWS_SECRET_ACCESS_KEY=your-bucket-secret
+```
+
+On the bucket, allow the actual app origins to send `PUT` requests with `Content-Type` and `x-amz-meta-sweetbot-owner` headers. Add a one-day expiration rule for the `staged-uploads/` prefix to clean up abandoned uploads. Do not set a lifecycle rule on the entire bucket. The browser uploads PDFs and photo batches directly with short-lived signed URLs, then sends file IDs to SweetBot for processing. Saved PDFs download with a signed URL after an ownership check.

@@ -9,11 +9,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt requirements-db.txt ./
+COPY requirements.txt ./
 RUN apt-get update \
     && apt-get install --no-install-recommends -y tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && python -m pip install --no-cache-dir -r requirements.txt -r requirements-db.txt \
+    && python -m pip install --no-cache-dir -r requirements.txt \
     && groupadd --gid 10001 sweetbot \
     && useradd --uid 10001 --gid 10001 --no-create-home sweetbot \
     && install -d -o sweetbot -g sweetbot -m 0700 /var/lib/sweetbot

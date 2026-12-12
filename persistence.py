@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from getpass import getpass
 from hashlib import sha256, scrypt
+import logging
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,9 @@ PROFILE_COLUMNS = {
 }
 SESSION_SECONDS = 7 * 24 * 60 * 60
 JPEG = b"\xff\xd8\xff"
+UPLOAD_PREFIX = "staged-uploads/"
+UPLOAD_URL_SECONDS = 600
+LOGGER = logging.getLogger(__name__)
 
 
 class RequestError(Exception):
@@ -66,32 +70,118 @@ def photo_upload(value, captured=None):
     if value is None:
         return None
     data = base64.b64decode(value, validate=True)
+    return jpeg_upload(data, captured)
+
+
+def jpeg_upload(data, captured=None):
     if not data.startswith(JPEG) or len(data) > 4 * 1024**2:
         raise ValueError("Choose a photo SweetBot can convert to a JPEG under 4 MB.")
     return Upload("image/jpeg", data, captured)
 
 
-class Store:
-    def __init__(self, options, root):
-        self.options = options
+class LocalFiles:
+    def __init__(self, root):
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
 
+    def write(self, key, upload):
+        with (self.root / key).open("xb") as stream:
+            stream.write(upload.data)
+
+    def read(self, key):
+        return (self.root / key).read_bytes()
+
+    def delete(self, key):
+        (self.root / key).unlink(missing_ok=True)
+
+
+class S3Files:
+    def __init__(self, client, bucket):
+        self.client = client
+        self.bucket = bucket
+
+    def write(self, key, upload):
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=upload.data, ContentType=upload.mime)
+
+    def read(self, key):
+        with self.client.get_object(Bucket=self.bucket, Key=key)["Body"] as body:
+            return body.read()
+
+    def delete(self, key):
+        self.client.delete_object(Bucket=self.bucket, Key=key)
+
+    def stage(self, owner, mime, size):
+        upload_id = uuid4().hex
+        metadata = {"sweetbot-owner": str(owner)}
+        url = self.client.generate_presigned_url("put_object", Params={
+            "Bucket": self.bucket, "Key": UPLOAD_PREFIX + upload_id, "ContentType": mime,
+            "ContentLength": size, "Metadata": metadata,
+        }, ExpiresIn=UPLOAD_URL_SECONDS)
+        return {"id": upload_id, "url": url,
+                "headers": {"Content-Type": mime, "x-amz-meta-sweetbot-owner": str(owner)}}
+
+    def consume(self, owner, upload_id, mime, limit):
+        from botocore.exceptions import ClientError
+
+        if not isinstance(upload_id, str) or not re.fullmatch(r"[a-f0-9]{32}", upload_id):
+            raise RequestError(400, "Invalid upload reference.")
+        key = UPLOAD_PREFIX + upload_id
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=key)
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") in {"NoSuchKey", "404", "NotFound"}:
+                raise RequestError(404, "Uploaded file was not found. Please upload it again.") from None
+            raise
+        with response["Body"] as body:
+            if response.get("Metadata", {}).get("sweetbot-owner") != str(owner):
+                raise RequestError(404, "Uploaded file was not found. Please upload it again.")
+            size = response["ContentLength"]
+            if response.get("ContentType") != mime or not 0 < size <= limit:
+                raise RequestError(400, "The uploaded file has an invalid type or size.")
+            data = body.read(size + 1)
+            if len(data) != size:
+                raise RequestError(400, "The upload is incomplete. Please upload it again.")
+        self.delete(key)
+        return data
+
+    def download_url(self, key, mime):
+        return self.client.generate_presigned_url("get_object", Params={
+            "Bucket": self.bucket, "Key": key, "ResponseContentType": mime,
+            "ResponseCacheControl": "private, no-store",
+        }, ExpiresIn=60)
+
+
+class Store:
+    def __init__(self, options, root=None, *, files=None):
+        self.options = options
+        self.files = files if files is not None else LocalFiles(root)
+
+    @property
+    def direct_uploads(self):
+        return isinstance(self.files, S3Files)
+
+    def stage_upload(self, owner, mime, size):
+        if not self.direct_uploads:
+            raise RequestError(503, "Direct uploads are unavailable.")
+        return self.files.stage(owner, mime, size)
+
+    def consume_upload(self, owner, upload_id, mime, limit):
+        if not self.direct_uploads:
+            raise RequestError(503, "Direct uploads are unavailable.")
+        return self.files.consume(owner, upload_id, mime, limit)
+
     @contextmanager
     def transaction(self):
-        from mysql.connector import connect
+        from psycopg import connect
+        from psycopg.rows import dict_row
 
-        with connect(**{**self.options, "autocommit": False}) as connection:
-            with connection.cursor(buffered=True, dictionary=True) as cursor:
-                try:
-                    yield cursor
-                    connection.commit()
-                except BaseException:
-                    connection.rollback()
-                    raise
+        with connect(**self.options, row_factory=dict_row) as connection:
+            with connection.transaction(), connection.cursor() as cursor:
+                cursor.execute("SET LOCAL search_path = sweetbot")
+                yield cursor
 
     def account(self, name, password, timezone, *, language="en", start_session=False):
-        from mysql.connector import IntegrityError, errorcode
+        from psycopg.errors import UniqueViolation
 
         try:
             name = username(name)
@@ -111,13 +201,11 @@ class Store:
         digest = verify_password(password, salt)
         with self.transaction() as cur:
             try:
-                cur.execute("INSERT INTO `user` (auth_subject,timezone,language) VALUES (%s,%s,%s)",
+                cur.execute('INSERT INTO "user" (auth_subject,timezone,language) VALUES (%s,%s,%s) RETURNING id',
                             (name, timezone, language))
-            except IntegrityError as error:
-                if error.errno == errorcode.ER_DUP_ENTRY:
-                    raise RequestError(409, "That username is already taken.") from None
-                raise
-            user = cur.lastrowid
+            except UniqueViolation:
+                raise RequestError(409, "That username is already taken.") from None
+            user = cur.fetchone()["id"]
             cur.execute("INSERT INTO password_credential (user_id,salt,verifier) VALUES (%s,%s,%s)",
                         (user, salt, digest))
             if start_session:
@@ -126,7 +214,7 @@ class Store:
     @staticmethod
     def new_session(cur, user):
         token = token_urlsafe(32)
-        cur.execute("DELETE FROM app_session WHERE expires_at <= UTC_TIMESTAMP(6)")
+        cur.execute("DELETE FROM app_session WHERE expires_at <= timezone('UTC', CURRENT_TIMESTAMP)")
         cur.execute("INSERT INTO app_session (token_hash,user_id,expires_at) VALUES (%s,%s,%s)",
                     (sha256(token.encode()).digest(), user, datetime.now(UTC).replace(tzinfo=None)
                      + timedelta(seconds=SESSION_SECONDS)))
@@ -137,7 +225,7 @@ class Store:
         if not isinstance(password, str) or not 1 <= len(password) <= 256:
             raise RequestError(401, "Invalid account name or password.")
         with self.transaction() as cur:
-            cur.execute("""SELECT u.id, c.salt, c.verifier FROM `user` u
+            cur.execute("""SELECT u.id, c.salt, c.verifier FROM "user" u
                            JOIN password_credential c ON c.user_id=u.id WHERE u.auth_subject=%s""", (name,))
             row = cur.fetchone()
             candidate = verify_password(password, bytes(row["salt"]) if row else b"\0" * 16)
@@ -150,12 +238,12 @@ class Store:
             return None
         with self.transaction() as cur:
             cur.execute("""SELECT u.id,u.auth_subject,u.timezone,u.language FROM app_session s
-                           JOIN `user` u ON u.id=s.user_id
-                           WHERE s.token_hash=%s AND s.expires_at > UTC_TIMESTAMP(6)""",
+                           JOIN "user" u ON u.id=s.user_id
+                           WHERE s.token_hash=%s AND s.expires_at > timezone('UTC', CURRENT_TIMESTAMP)""",
                         (sha256(token.encode()).digest(),))
             row = cur.fetchone()
             if row:
-                row["name"] = row.pop("auth_subject").decode("utf-8")
+                row["name"] = row.pop("auth_subject")
             return row
 
     def logout(self, token):
@@ -163,14 +251,20 @@ class Store:
             with self.transaction() as cur:
                 cur.execute("DELETE FROM app_session WHERE token_hash=%s", (sha256(token.encode()).digest(),))
 
-    def file(self, owner, attachment):
+    def file_record(self, owner, attachment):
         with self.transaction() as cur:
             cur.execute("SELECT storage_key,mime_type FROM attachment WHERE id=%s AND user_id=%s",
                         (attachment, owner))
             row = cur.fetchone()
             if not row:
                 raise RequestError(404, "File not found.")
-            return row["mime_type"], (self.root / row["storage_key"].decode()).read_bytes()
+        return row["mime_type"], row["storage_key"]
+
+    def file(self, owner, attachment, *, redirect_pdf=False):
+        mime, key = self.file_record(owner, attachment)
+        if redirect_pdf and self.direct_uploads and mime == "application/pdf":
+            return mime, self.files.download_url(key, mime)
+        return mime, self.files.read(key)
 
     @contextmanager
     def upload_transaction(self):
@@ -179,19 +273,20 @@ class Store:
             with self.transaction() as cur:
                 yield cur, created
         except BaseException:
-            for path in created:
-                path.unlink(missing_ok=True)
+            for key in created:
+                try:
+                    self.files.delete(key)
+                except Exception as error:
+                    LOGGER.error("Couldn't clean up a failed attachment write: %s", type(error).__name__)
             raise
 
     def add_file(self, cur, created, owner, upload):
         key = uuid4().hex
-        path = self.root / key
-        with path.open("xb") as stream:
-            created.append(path)
-            stream.write(upload.data)
-        cur.execute("INSERT INTO attachment (user_id,storage_key,mime_type,captured_at) VALUES (%s,%s,%s,%s)",
+        created.append(key)
+        self.files.write(key, upload)
+        cur.execute("INSERT INTO attachment (user_id,storage_key,mime_type,captured_at) VALUES (%s,%s,%s,%s) RETURNING id",
                     (owner, key, upload.mime, upload.captured))
-        return cur.lastrowid
+        return cur.fetchone()["id"]
 
     def profile(self, owner, values=None):
         columns = list(PROFILE_COLUMNS.values())
@@ -200,9 +295,9 @@ class Store:
                 data = tuple(values.get(key) for key in PROFILE_COLUMNS)
                 fields = ",".join(columns)
                 placeholders = ",".join(["%s"] * len(data))
-                update = ",".join(f"{field}=%s" for field in columns)
+                update = ",".join(f"{field}=EXCLUDED.{field}" for field in columns)
                 cur.execute(f"INSERT INTO profile (user_id,{fields}) VALUES (%s,{placeholders}) "
-                            f"ON DUPLICATE KEY UPDATE {update}", (owner, *data, *data))
+                            f"ON CONFLICT (user_id) DO UPDATE SET {update}", (owner, *data))
             cur.execute("SELECT " + ",".join(columns) + " FROM profile WHERE user_id=%s", (owner,))
             row = cur.fetchone()
             return [{key: float(row[field]) if row[field] is not None and key in {"age", "height", "weight", "ratio"}
@@ -211,7 +306,7 @@ class Store:
     def reports(self, user, report_id=None):
         owner, zone = user["id"], ZoneInfo(user["timezone"])
         with self.transaction() as cur:
-            cur.execute("SELECT * FROM report WHERE user_id=%s AND (%s IS NULL OR id=%s)", (owner, report_id, report_id))
+            cur.execute("SELECT * FROM report WHERE user_id=%s AND (%s::bigint IS NULL OR id=%s)", (owner, report_id, report_id))
             reports = {}
             for row in cur.fetchall():
                 generated = row["generated_at"]
@@ -225,7 +320,7 @@ class Store:
             cur.execute("""SELECT s.id,s.report_id,s.page_number,g.recorded_at,g.glucose_mg_dl
                            FROM report r JOIN glucose_segment s ON s.report_id=r.id
                            JOIN glucose_reading g ON g.segment_id=s.id
-                           WHERE r.user_id=%s AND (%s IS NULL OR r.id=%s) ORDER BY s.id,g.recorded_at""",
+                           WHERE r.user_id=%s AND (%s::bigint IS NULL OR r.id=%s) ORDER BY s.id,g.recorded_at""",
                         (owner, report_id, report_id))
             segments = {}
             for row in cur.fetchall():
@@ -238,7 +333,7 @@ class Store:
                     day["segments"].append(segments[key])
                 segments[key].append([at.hour * 60 + at.minute, row["glucose_mg_dl"]])
             cur.execute("""SELECT e.* FROM report r JOIN pump_event e ON e.report_id=r.id
-                           WHERE r.user_id=%s AND (%s IS NULL OR r.id=%s) ORDER BY e.occurred_at""",
+                           WHERE r.user_id=%s AND (%s::bigint IS NULL OR r.id=%s) ORDER BY e.occurred_at""",
                         (owner, report_id, report_id))
             for row in cur.fetchall():
                 at = local_time(row["occurred_at"], zone)
@@ -263,7 +358,7 @@ class Store:
         digest = sha256(data).digest()
         with self.upload_transaction() as (cur, created):
             # Serialize this account's imports so a retry never creates a second PDF.
-            cur.execute("SELECT id FROM `user` WHERE id=%s FOR UPDATE", (owner,))
+            cur.execute('SELECT id FROM "user" WHERE id=%s FOR UPDATE', (owner,))
             cur.execute("SELECT id FROM report WHERE user_id=%s AND file_hash=%s", (owner, digest))
             row = cur.fetchone()
             if row:
@@ -271,10 +366,10 @@ class Store:
             attachment = self.add_file(cur, created, owner, Upload("application/pdf", data))
             generated = parsed.get("generated")
             cur.execute("""INSERT INTO report (user_id,attachment_id,filename,file_hash,period_start,period_end,
-                           generated_at,source_timezone,page_count) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                           generated_at,source_timezone,page_count) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                         (owner, attachment, name[:255], digest, parsed["start"], parsed["end"],
                          utc_time(generated, zone) if generated else None, zone.key, parsed["pages"]))
-            report = cur.lastrowid
+            report = cur.fetchone()["id"]
             for text_day, day in parsed["days"].items():
                 if day["source"] != "daily":
                     continue
@@ -289,8 +384,8 @@ class Store:
                             continue
                     if not points:
                         continue
-                    cur.execute("INSERT INTO glucose_segment (report_id,page_number) VALUES (%s,%s)", (report, day["page"]))
-                    segment_id = cur.lastrowid
+                    cur.execute("INSERT INTO glucose_segment (report_id,page_number) VALUES (%s,%s) RETURNING id", (report, day["page"]))
+                    segment_id = cur.fetchone()["id"]
                     cur.executemany("INSERT INTO glucose_reading (segment_id,recorded_at,glucose_mg_dl) VALUES (%s,%s,%s)",
                                     [(segment_id, at, value) for at, value in points.items()])
                 for minute, kind, amount, count in day["events"]:
@@ -311,7 +406,7 @@ class Store:
             cur.execute("""SELECT m.*,a.id AS photo_id,a.captured_at FROM meal m
                            LEFT JOIN meal_photo p ON p.meal_id=m.id AND p.position=1
                            LEFT JOIN attachment a ON a.id=p.attachment_id
-                           WHERE m.user_id=%s AND (%s IS NULL OR m.id=%s)""", (owner, meal_id, meal_id))
+                           WHERE m.user_id=%s AND (%s::bigint IS NULL OR m.id=%s)""", (owner, meal_id, meal_id))
             return [{
                 "id": str(row["id"]), "name": row["name"], "ingredients": row["ingredients"] or "",
                 "at": local_time(row["eaten_at"], zone).isoformat(timespec="minutes"),
@@ -332,6 +427,16 @@ class Store:
         meal_id = value.get("id")
         if meal_id is not None and (not isinstance(meal_id, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", meal_id)):
             raise ValueError("Invalid meal ID.")
+        change_photo = "photo" in value or "photoUploadId" in value
+        if change_photo:
+            captured = value.get("capturedAt")
+            captured = utc_time(captured, zone) if captured else None
+            if "photoUploadId" in value:
+                if "photo" in value:
+                    raise ValueError("Choose one meal photo input.")
+                photo = jpeg_upload(self.consume_upload(owner, value["photoUploadId"], "image/jpeg", 4 * 1024**2), captured)
+            else:
+                photo = photo_upload(value["photo"], captured)
         old_ids = []
         with self.upload_transaction() as (cur, created):
             if meal_id:
@@ -342,16 +447,14 @@ class Store:
                                WHERE user_id=%s AND id=%s""", (*values, owner, meal_id))
             else:
                 cur.execute("""INSERT INTO meal (user_id,name,eaten_at,ingredients,carbs_g,protein_g,fat_g)
-                               VALUES (%s,%s,%s,%s,%s,%s,%s)""", (owner, *values))
-                meal_id = cur.lastrowid
-            if "photo" in value:
+                               VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""", (owner, *values))
+                meal_id = cur.fetchone()["id"]
+            if change_photo:
                 cur.execute("SELECT attachment_id FROM meal_photo WHERE meal_id=%s AND position=1", (meal_id,))
                 row = cur.fetchone()
                 if row:
                     old_ids.append(row["attachment_id"])
                 cur.execute("DELETE FROM meal_photo WHERE meal_id=%s AND position=1", (meal_id,))
-                captured = value.get("capturedAt")
-                photo = photo_upload(value["photo"], utc_time(captured, zone) if captured else None)
                 if photo:
                     attachment = self.add_file(cur, created, owner, photo)
                     cur.execute("""INSERT INTO meal_photo (user_id,meal_id,attachment_id,position)
@@ -365,7 +468,7 @@ class Store:
                 cur.execute("SELECT attachment_id FROM report WHERE user_id=%s AND id=%s FOR UPDATE", (owner, record))
             else:
                 cur.execute("""SELECT p.attachment_id FROM meal m LEFT JOIN meal_photo p ON p.meal_id=m.id
-                               WHERE m.user_id=%s AND m.id=%s FOR UPDATE""", (owner, record))
+                               WHERE m.user_id=%s AND m.id=%s FOR UPDATE OF m""", (owner, record))
             files = [row["attachment_id"] for row in cur.fetchall() if row["attachment_id"] is not None]
             cur.execute(f"DELETE FROM {table} WHERE user_id=%s AND id=%s", (owner, record))
             if not cur.rowcount:
@@ -384,7 +487,7 @@ class Store:
                 if row:
                     cur.execute("DELETE FROM attachment WHERE id=%s AND user_id=%s", (attachment, owner))
             if row:
-                (self.root / row["storage_key"].decode()).unlink(missing_ok=True)
+                self.files.delete(row["storage_key"])
 
     def conversations(self, owner, conversation=None):
         with self.transaction() as cur:
@@ -408,8 +511,8 @@ class Store:
 
     def new_conversation(self, owner):
         with self.transaction() as cur:
-            cur.execute("INSERT INTO conversation (user_id) VALUES (%s)", (owner,))
-            return str(cur.lastrowid)
+            cur.execute("INSERT INTO conversation (user_id) VALUES (%s) RETURNING id", (owner,))
+            return str(cur.fetchone()["id"])
 
     def save_chat(self, owner, conversation, text, photos):
         with self.upload_transaction() as (cur, created):
@@ -418,9 +521,9 @@ class Store:
                 raise RequestError(404, "Conversation not found.")
             cur.execute("SELECT COALESCE(MAX(position),0) AS last FROM message WHERE conversation_id=%s", (conversation,))
             position = cur.fetchone()["last"] + 1
-            sql = "INSERT INTO message (user_id,conversation_id,position,role,content) VALUES (%s,%s,%s,%s,%s)"
+            sql = "INSERT INTO message (user_id,conversation_id,position,role,content) VALUES (%s,%s,%s,%s,%s) RETURNING id"
             cur.execute(sql, (owner, conversation, position, "user", text))
-            message = cur.lastrowid
+            message = cur.fetchone()["id"]
             for index, photo in enumerate(photos, 1):
                 attachment = self.add_file(cur, created, owner, Upload("image/jpeg", photo))
                 cur.execute("""INSERT INTO message_attachment (user_id,message_id,attachment_id,position)
@@ -433,14 +536,30 @@ class Store:
                            VALUES (%s,%s,%s,'assistant',%s)""", (owner, conversation, position + 1, reply))
 
 
-def configured_store():
+def configured_store(*, require_object_storage=False):
     load_settings()
     options = connection_options(os.environ)
+    bucket = os.environ.get("SWEETBOT_S3_BUCKET")
+    if bucket:
+        import boto3
+        from botocore.config import Config
+
+        endpoint = os.environ.get("SWEETBOT_S3_ENDPOINT")
+        client = boto3.client(
+            "s3", endpoint_url=endpoint,
+            region_name=os.environ.get("SWEETBOT_S3_REGION") or ("auto" if endpoint else None),
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"},
+                          request_checksum_calculation="when_required",
+                          response_checksum_validation="when_required"),
+        )
+        return Store(options, files=S3Files(client, bucket))
+    if require_object_storage:
+        raise ValueError("Set SWEETBOT_S3_BUCKET to a private bucket for file storage.")
     return Store(options, os.environ.get("SWEETBOT_FILE_DIRECTORY", ".data/files"))
 
 
 def main():
-    from mysql.connector import Error, connect
+    from psycopg import Error, connect
 
     parser = argparse.ArgumentParser(description="Create a SweetBot account")
     parser.add_argument("account")

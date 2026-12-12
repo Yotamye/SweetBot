@@ -93,6 +93,14 @@ function encodeMealPhoto(upload) {
   });
 }
 
+async function photoRequest(photos, signal) {
+  if (!photos.length) return {};
+  if ((await appSession)?.directUploads) {
+    return { uploadIds: await Promise.all(photos.map(({ upload }) => uploadDirect(upload, "image/jpeg", signal))) };
+  }
+  return { images: await Promise.all(photos.map(({ upload }) => encodeMealPhoto(upload))) };
+}
+
 function invalidateEstimate() {
   if (agent.request) {
     agent.request.abort();
@@ -263,12 +271,13 @@ $("agent-upload").onsubmit = async (event) => {
     setAgentStatus("Still waiting for the estimate…");
     agentLog("The estimate is still pending.");
   }, 8000);
-  const timeout = setTimeout(() => request.abort(), 55000);
+  let timeout;
   try {
-    const images = await Promise.all(agent.photos.map(({ upload }) => encodeMealPhoto(upload)));
+    const photos = await photoRequest(agent.photos, request.signal);
+    timeout = setTimeout(() => request.abort(), 55000);
     const response = await fetch("/api/agent/estimate", {
       method: "POST", headers: { "Content-Type": "application/json", "X-SweetBot-Language": activeLanguage() },
-      body: JSON.stringify({ images }), signal: request.signal,
+      body: JSON.stringify(photos), signal: request.signal,
     });
     const result = await response.json().catch(() => null);
     if (agent.request !== request) return;

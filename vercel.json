@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "server.py": {
+      "excludeFiles": "{.env,.env.*,.data/**,.logs/**,.venv/**,tests/**,**/__pycache__/**}"
+    }
+  }
+}

@@ -28,6 +28,20 @@ const appSession = apiRequest("/api/session").then((user) => {
   return null;
 });
 
+async function uploadDirect(file, type, signal) {
+  const target = await apiRequest("/api/uploads", {
+    method: "POST", data: { type, size: file.size }, signal,
+  });
+  const response = await fetch(target.url, {
+    method: "PUT", headers: target.headers, body: file, signal, credentials: "omit", redirect: "error",
+  }).catch((error) => {
+    if (signal?.aborted) throw error;
+    throw new Error("The upload failed. Please try again.");
+  });
+  if (!response.ok) throw new Error("The upload failed. Please try again.");
+  return target.id;
+}
+
 document.querySelector("#sign-in-form").onsubmit = async (event) => {
   event.preventDefault();
   const form = event.currentTarget;

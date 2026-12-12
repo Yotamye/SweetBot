@@ -1,0 +1,10 @@
+.env
+.env.*
+.data/
+.logs/
+.git/
+.venv/
+__pycache__/
+**/__pycache__/
+tests/
+.DS_Store
